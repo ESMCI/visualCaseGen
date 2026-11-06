@@ -11,12 +11,10 @@ def rn(s):
 
 def get_models(compset_lname):
     """Given a compset lname, return the list of models that are coupled."""
-    compset_components = cime.get_components_from_compset_lname(compset_lname)
+    assignments = cime.get_comp_assignments_from_compset_lname(compset_lname)
     model_list = []
-    for comp_class, compset_component in compset_components.items():
-        if not compset_component.startswith('X'):
-            phys = compset_component.split('%')[0]
-            model = next((model for model in cime.models[comp_class] if phys in cime.comp_phys[model]), None)
+    for model, phys, _ in assignments.values():
+        if not phys.startswith('X'):
             model_list.append(model)
     return model_list
 

@@ -76,9 +76,6 @@ def get_relational_constraints(cvars):
         Implies(COMP_ATM=="cam", COMP_ICE!="dice") :
             "CAM cannot be coupled with Data ICE.",
 
-        Implies(COMP_WAV=="ww3", COMP_OCN!="socn") :
-            "WW3 can only be selected if an active or data ocean component is present.",
-
         Implies(Or(COMP_ROF=="rtm", COMP_ROF=="mosart", COMP_ROF=="mizuroute"), COMP_LND=='clm') :
             "Active runoff models can only be selected if CLM is the land component.",
 
@@ -163,6 +160,13 @@ def get_relational_constraints(cvars):
         # packages are only reachable via their %OPTION.
         Implies(COMP_ATM_PHYS=="Specialized", COMP_ATM_OPTION != "(none)"):
             "A specialized CAM physics package (ADIAB, TJ16, GRAYRAD, HS94, KESSLER) must be selected.",
+
+        # Every specialized physics package is one of the simple CAM physics options above, which need all other
+        # components stub, and all five catalog compsets that use them (FADIAB, FHS94, FKESSLER, FTJ16, FGRAYRAD) are
+        # _SLND_SICE_SOCN_SROF_SGLC_SWAV.
+        Implies(COMP_ATM_PHYS=="Specialized",
+                And(COMP_LND=="slnd", COMP_ICE=="sice", COMP_OCN=="socn", COMP_ROF=="srof", COMP_GLC=="sglc", COMP_WAV=="swav")):
+            "Specialized (simple) CAM physics can only be picked if all other components are stub.",
 
         # %PORT builds the offline radiation unit driver (-offline_drv rad) instead of the coupled model.
         Implies(In(COMP_ATM_OPTION, ["PORT"] + [f"{t}%PORT" for t in CAM7_TOP] + [f"PORT%{t}" for t in CAM7_TOP]),
@@ -363,7 +367,7 @@ def get_relational_constraints(cvars):
         Implies(In(CUSTOM_ROF_GRID, ["JRA025", "rx1"]), COMP_ROF=="drof"):
             "JRA025 and rx1 runoff grids can only be selected if DROF is the runoff component.",
 
-        CUSTOM_ROF_GRID != "r05mz": # mizuroute is no longer available
+        Implies(CUSTOM_ROF_GRID=="r05mz", COMP_ROF=="mizuroute"):
             "r05mz runoff grid can only be selected if MIZUROUTE is the runoff component.",
         
         In(COMP_ROF_OPTION, ["NYF", "IAF"]) == (CUSTOM_ROF_GRID=="rx1"):

@@ -674,6 +674,23 @@ class CIME_interface:
 
         return components
 
+    def get_comp_assignments_from_compset_lname(self, compset_lname):
+        """Returns a dictionary that maps each component class to the (model, physics, option) values that
+        the COMP_<class>, COMP_<class>_PHYS, and COMP_<class>_OPTION variables take for a given compset long
+        name, e.g., "CICE%PRES" -> ("cice", "CICE", "PRES"). The option is None if the component has no option;
+        of several options, only the first is returned. A bare "CAM" physics is mapped to "Specialized", as in
+        comp_phys. The model is None if no model has the given physics."""
+
+        assignments = {}
+        for comp_class, comp_str in self.get_components_from_compset_lname(compset_lname).items():
+            phys = comp_str.split("%")[0]
+            opt = comp_str.split("%")[1] if "%" in comp_str else None
+            if phys == "CAM":
+                phys = "Specialized"
+            model = next((m for m in self.models[comp_class] if phys in self.comp_phys[m]), None)
+            assignments[comp_class] = (model, phys, opt)
+        return assignments
+
 
     def _retrieve_compsets(self):
 

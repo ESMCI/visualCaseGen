@@ -59,10 +59,9 @@ def test_constraint_violation_detection():
     cvars['COMP_ICE'].value = "sice"
     cvars['COMP_OCN'].value = "socn"
 
-    with pytest.raises(ConstraintViolation):
-        # cannot couple stub ocn with active wave
-        cvars['COMP_WAV'].value = "ww3"
-    assert cvars['COMP_WAV'].value == None
+    # an active wave model with a stub ocn is allowed (CESM's WW3test compset)
+    cvars['COMP_WAV'].value = "ww3"
+    cvars['COMP_WAV'].value = None
 
     cvars['COMP_OCN'].value = "mom"
     cvars['COMP_ICE'].value = "cice"

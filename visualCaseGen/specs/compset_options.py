@@ -1,4 +1,5 @@
 import re
+from z3 import unsat
 from ProConPy.config_var import cvars
 from ProConPy.options_spec import OptionsSpec
 from ProConPy.dev_utils import ConstraintViolation
@@ -25,6 +26,20 @@ def set_standard_compset_options(cime):
         "All standard compsets",
         "Standard compsets that are scientifically supported, i.e., validated",
     ]
+
+    def compset_satisfies_constraints(solver, compset_lname):
+        """Check if the component assignments that a compset long name corresponds to are consistent
+        with the assertions in the given solver."""
+        assignments = cime.get_comp_assignments_from_compset_lname(compset_lname)
+        if any(model is None for model, _, _ in assignments.values()):
+            return False
+        exprs = []
+        for comp_class, (model, phys, opt) in assignments.items():
+            exprs.append(cvars[f"COMP_{comp_class}"] == model)
+            exprs.append(cvars[f"COMP_{comp_class}_PHYS"] == phys)
+            if opt is not None:
+                exprs.append(cvars[f"COMP_{comp_class}_OPTION"] == opt)
+        return solver.check(exprs) != unsat
 
     for comp_class in cime.comp_classes:
         cv_comp_filter = cvars[f"COMP_{comp_class}_FILTER"]
@@ -86,6 +101,23 @@ def set_standard_compset_options(cime):
                 and len(cime.sci_supported_grids[compset.alias]) > 0
             )
         ]
+
+        # Drop the compsets whose components violate the relational constraints, i.e., the ones that
+        # compset_alias_tracker could not assign (e.g., a catalog compset that cannot run). As for the
+        # GRID options, the component variables' own (earlier) assignments are left out of the check.
+        comp_vars = [
+            cvars[f"COMP_{comp_class}{suffix}"]
+            for comp_class in cime.comp_classes
+            for suffix in ("", "_PHYS", "_OPTION")
+        ]
+        with csp._solver as s:
+            csp.apply_assignment_assertions(s, exclude_vars=comp_vars)
+            csp.apply_options_assertions(s, exclude_vars=comp_vars)
+            available_compsets = [
+                compset
+                for compset in available_compsets
+                if compset_satisfies_constraints(s, compset.lname)
+            ]
 
         available_compset_aliases = [ac.alias for ac in available_compsets]
         available_compset_descriptions = [
