@@ -12,20 +12,31 @@ from visualCaseGen.specs.relational_constraints import get_relational_constraint
 
 logger = logging.getLogger('\t'+__name__.split('.')[-1])
 
+#: Available engine names. The first one is the default.
+ENGINES = ("legacy", "kernel")
 
-def initialize(cesmroot=None):
+
+def initialize(cesmroot=None, engine="legacy"):
     """Initialize the visualCaseGen system by setting up configuration variables, stages, and widgets.
 
     Parameters:
     -----------
     cesmroot : str, optional
         The path to the CESM root directory. If not provided, it will be determined automatically.
+    engine : str, optional
+        The configuration engine, one of ENGINES. The default is "legacy". "kernel" is not
+        available yet and raises NotImplementedError. Any other name raises ValueError.
     
     Returns:
     --------
     cime : CIME_interface
         An instance of the CIME_interface class, initialized with the provided CESM root directory.
     """
+
+    if engine not in ENGINES:
+        raise ValueError(f"Unknown engine {engine!r}; expected one of {ENGINES}")
+    if engine == "kernel":
+        raise NotImplementedError("The kernel engine is not available yet.")
 
     logger.info("Initializing the visualCaseGen system...")
 
