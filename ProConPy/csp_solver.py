@@ -15,6 +15,9 @@ class CspSolver:
     """A Z3-based (C)onstraint (S)atisfaction (P)roblem Solver Module"""
 
     def __init__(self):
+        # rank_bound_alternatives: if True, every alternative of a guard starts above the guard's
+        # parent stage (R2); originally only the first did. See tests/4_static/test_stage_ranks.py.
+        self.rank_bound_alternatives = False
         self.reboot()
 
     def reboot(self):
@@ -151,9 +154,16 @@ class CspSolver:
             if dfs_next_stage is None:
                 break
             elif dfs_next_stage.has_branch_condition():
+                guard = dfs_next_stage
                 condition = dfs_next_stage._branch_condition
                 # Skip the guard and move on to its first child as the next stage
                 dfs_next_stage = dfs_next_stage.get_next(full_dfs=True)
+                if self.rank_bound_alternatives:
+                    # The alternative's first stage follows the guard's parent stage (R2).
+                    s.add(
+                        Int(f"{guard._parent._varlist[0]}_rank")
+                        < Int(f"{dfs_next_stage._varlist[0]}_rank")
+                    )
                 # Now, process the guard variables.
                 if isinstance(condition, BoolRef):
                     guard_vars = [
