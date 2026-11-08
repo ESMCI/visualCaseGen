@@ -1,6 +1,6 @@
 """The session: the user's choices (sigma), the configuration and the stage pipeline.
 
-A session owns its spec, theory, engine, the user's choices and views. There is no
+A session owns its spec, engine, the user's choices and views. There is no
 module-level or class-level state, so several sessions can exist in one process.
 
 The session's state is the user's choices (sigma): the values the user has set, and a
@@ -24,11 +24,12 @@ The traversal of the pipeline uses the configuration and works as follows:
    one of their guards holds.
  - A stage is open if one of its variables is unassigned, or if it has the require-confirm
    policy and is not confirmed. The traversal stops at the first open (active) stage.
-Guards are evaluated by substituting values into them, without the solver. This works because a
-guard uses only variables of earlier stages, and each of those has a value when the traversal
-reaches the guard: it is assigned in a closed stage, or its stage was skipped and settling sets
-its implied value at the guard. The session checks when it is created that such a value is
-always implied.
+Guards are evaluated in their normalized form (see spec): the values are substituted and the
+result simplified, and a solver check on the guard decides what simplifying leaves open. Values
+are available because a guard uses only variables of earlier stages, and each of those has a
+value when the traversal reaches the guard: it is assigned in a closed stage, or its stage was
+skipped and settling sets its implied value at the guard. The session checks when it is
+created that such a value is always implied.
 
 Stage policies:
  - require-confirm: wait for the user to confirm the stage.
@@ -67,10 +68,12 @@ of x or later, which may depend on the old value of x. As a result:
  - a value of an earlier stage restricts later choices, whether the user chose it or it was
    derived, and an explanation may name it.
 
-When a session is created, it checks the pipeline: the guards of the Whens in each Choice
-exclude each other and cover all cases, every stage can be reached, guards use only variables
-of earlier stages, and every such variable whose stage may be skipped is determined by the
-variables of the closed stages before the guard.
+When a session is created, it checks the pipeline with the solver:
+ - the guards of the Whens in each Choice exclude each other and cover all cases.
+ - every stage can be reached.
+ - every variable of a guard whose stage may be skipped is determined by the variables of the
+   closed stages before the guard.
+The spec has already checked that guards use only variables of earlier stages.
 
 Views are notified through a single "state changed" event.
 """

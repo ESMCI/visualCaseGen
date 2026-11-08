@@ -8,7 +8,7 @@ session.views[name] returns the View of a variable. A view has:
 
 There is one View class for all kinds of variables. What differs between kinds is the Codec,
 i.e., the conversion between values and text (parsing user input, showing a value, joining the
-elements of a SomeOf variable).
+elements of a SomeOfVar).
 
 A StageView shows the status of a stage, computed from the configuration. Its buttons
 confirm or revert the stage.
