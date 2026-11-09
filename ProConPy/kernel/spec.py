@@ -97,7 +97,9 @@ A Spec then checks how the declarations fit together:
    stage of the node it guards. The guards of the Whens in a Choice use only variables of
    stages before the Choice.
  - every value in a table is a value of the variable of its column, and every literal that
-   a OneOfVar or SomeOfVar is compared with, or that Has tests, consists of its values.
+   a OneOfVar or SomeOfVar is compared with, or that Has tests, consists of its values. A
+   comparison is an equality or a Distinct of any number of terms, also through a conversion
+   between integer and real, e.g., tiles == 5.0.
 Checks that need a solver, e.g., if the guards of a Choice cover all cases, are done by the
 session.
 """
@@ -608,6 +610,26 @@ def _subset_is(variable, elements):
                    for value in variable.values])
 
 
+def _comparisons(formula):
+    """Yield each equality or Distinct of a formula with its terms. A conversion between integer
+    and real around a term, e.g., ToReal(tiles) in tiles == 5.0, is left out."""
+    seen, todo = set(), [formula]
+    while todo:
+        expr = todo.pop()
+        if expr.get_id() in seen:
+            continue
+        seen.add(expr.get_id())
+        if z3.is_eq(expr) or z3.is_distinct(expr):
+            terms = []
+            for term in expr.children():
+                while z3.is_app(term) and term.num_args() == 1 and \
+                        term.decl().kind() in (z3.Z3_OP_TO_REAL, z3.Z3_OP_TO_INT):
+                    term = term.arg(0)
+                terms.append(term)
+            yield expr, terms
+        todo.extend(expr.children())
+
+
 def _sort_name(sort):
     """Return the name of a z3 sort for messages, e.g., String, Int or Set(String)."""
     if isinstance(sort, z3.ArraySortRef):
@@ -1056,6 +1078,7 @@ class Spec:
                             f"quantifier-free, so that they can be decided once their variables "
                             f"have values.")
         constants, functions, parents = _formula_parts(formula)
+        comparisons = list(_comparisons(formula))
         for const in sorted(constants, key=lambda c: (c.decl().name(), c.sort().name())):
             name = const.decl().name()
             self._check_declared((name,), where)
@@ -1093,10 +1116,8 @@ class Spec:
                             f"appear only in Has({name}, value)."
                         )
                     unknown = [] if _value_of(variable, has[1]) is not None else [has[1]]
-                elif isinstance(variable, OneOfVar):
-                    unknown = [] if literal is None or _value_of(variable, literal) is not None \
-                        else [literal]
                 else:
+                    # A OneOfVar's comparisons are checked below
                     unknown = []
                 if unknown:
                     shown = ", ".join(repr(u) if isinstance(u, str) else str(u) for u in unknown)
@@ -1104,11 +1125,28 @@ class Spec:
                         "are not among its values"
                     raise SpecError(f"{where} uses {variable._describe()} in {parent}; {shown} "
                                     f"{verb}.")
+            if isinstance(variable, OneOfVar):
+                self._check_compared_literals(variable, const, comparisons, where)
         for function in functions:
             raise SpecError(
                 f"{where} applies the function {function.decl().name()!r}, which the formula "
                 f"declares itself; formulas use only z3's own functions."
             )
+
+    def _check_compared_literals(self, variable, const, comparisons, where):
+        """Raise SpecError if a OneOfVar is compared with a literal that is not one of its
+        values, in an equality or a Distinct of any number of terms."""
+        for atom, terms in comparisons:
+            if any(term.eq(const) for term in terms):
+                literals = [_literal(term) for term in terms if not term.eq(const)]
+                unknown = [lit for lit in literals
+                           if lit is not None and _value_of(variable, lit) is None]
+                if unknown:
+                    shown = ", ".join(repr(u) if isinstance(u, str) else str(u) for u in unknown)
+                    verb = "is not one of its values" if len(unknown) == 1 else \
+                        "are not among its values"
+                    raise SpecError(f"{where} uses {variable._describe()} in {atom}; {shown} "
+                                    f"{verb}.")
 
     def _check_stages(self, order):
         """Check the variables of the stages. Return the flattened position of each one's stage."""

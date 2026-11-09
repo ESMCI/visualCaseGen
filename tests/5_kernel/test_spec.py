@@ -78,6 +78,13 @@ def test_variables_in_sets_and_dictionaries():
     assert p == p and p != ExternalVar("p") and len({p, ExternalVar("p")}) == 2
 
 
+def test_comparisons_through_a_conversion_and_in_a_distinct():
+    """A literal compared with a OneOfVar through ToReal, or in a Distinct of any number of
+    terms, is checked like any other, and accepted when it is a value."""
+    tiles = OneOfVar("tiles", (1, 4, 16))
+    flat([tiles], [Constraint("C", And(tiles == 4.0, z3.Distinct(tiles, 1, 16)), "m")])
+
+
 def test_one_of_var_with_numbers():
     tiles = OneOfVar("tiles", (1, 4, 16), default=4)
     ratio = OneOfVar("ratio", [0.1, 1, 2.5])
@@ -409,6 +416,16 @@ SPEC_ERRORS = [
          "integer literal not a value"),
     case(lambda: flat([OneOfVar("r", (0.1, 1))], [Constraint("C", z3.Real("r") != 0.2, "m")]),
          SpecError, "uses OneOfVar 'r' in .*; 1/5 is not", "real literal not a value"),
+    case(lambda: flat([OneOfVar("t", (1, 4))], [Constraint("C", z3.Int("t") == 5.0, "m")]),
+         SpecError, r"in ToReal\(t\) == 5; 5 is not one of its values",
+         "real literal on an integer OneOfVar"),
+    case(lambda: flat([OneOfVar("t", (1, 4))], [Constraint("C", z3.Distinct(z3.Int("t"), 5, 4),
+                                                           "m")]),
+         SpecError, r"in Distinct\(t, 5, 4\); 5 is not one of its values", "Distinct of three"),
+    case(lambda: flat(bits("x"), [Constraint("C", z3.Distinct(S("x"), z3.StringVal("0"),
+                                                              z3.StringVal("2"), z3.StringVal("3")),
+                                             "m")]),
+         SpecError, "'2', '3' are not among its values", "Distinct of four"),
 ]
 
 

@@ -18,10 +18,19 @@ assignment from one check to the next.
 
 The engine uses two solvers with the same theory:
  - one for valid, rows, implied and consistent.
- - one for explain. In it, each assertion is switched on by its own Boolean, and every check
-   switches all of them on. When a value is invalid, the solver names the Booleans it needed,
-   i.e., the assertions that exclude the value. This solver is built when the first
-   explanation is asked for, because these Booleans make every check slower.
+ - one for explain. In it, each assertion is switched on by its own Boolean, its tracker, and
+   every check switches all trackers on. When a value is invalid, the solver names the
+   trackers it needed, i.e., the assertions that exclude the value. This solver is built when
+   the first explanation is asked for, because the trackers make every check slower.
+When the encoding keeps atoms as written, the solvers work on z3 strings for those atoms, and
+their memory can grow without bound over many checks. The engine does not limit it; a spec whose
+encoding keeps nothing does not have this problem.
+
+For a SomeOfVar, valid and explain take either a whole subset or one of its values. One value v
+asks whether v can be in the subset while the variable's other values stay in or out as the
+assignment has them, as an entry of rows does. For example, with "energy" chosen and a
+constraint that excludes "energy" and "mass" together, "mass" is invalid: adding it to the
+choice would break the constraint. An ExternalVar is always valid.
 
 A check can end without an answer (unknown), e.g., on nonlinear arithmetic or strings, or
 when it reaches the time limit. The engine never treats such an answer as valid
@@ -44,8 +53,7 @@ import z3
 from ._encoding import MAX_TUPLES, encode
 from .spec import BoolVar, ExternalVar, OneOfVar, SomeOfVar
 
-#: The default time limit of each check, in milliseconds. A check usually takes about 1 ms;
-#: the limit only stops a check that z3 cannot finish, e.g., on nonlinear arithmetic.
+#: The default time limit of each check, in milliseconds.
 TIMEOUT_MS = 1_000
 
 
@@ -81,13 +89,23 @@ class Engine:
         self.encoding = encode(spec, z3.Context(), max_tuples)
         self.ctx = self.encoding.ctx
         self.timeout_ms = timeout_ms
-        self.solver = self._solver()
-        self.solver.add([a.formula for a in self.encoding.assertions])
+        self.formulas = [a.formula for a in self.encoding.assertions]
+        # Each assertion switched on by its tracker, and the assertion of each tracker, by its
+        # id. An assertion that is true, e.g., the domain clause of a SomeOfVar, excludes nothing.
+        self.trackers, self.tracked, self.named = [], [], {}
+        for assertion in (a for a in self.encoding.assertions if not z3.is_true(a.formula)):
+            # Named with the encoding's prefix, which no variable's name starts with
+            tracker = z3.Bool(f"{self.encoding.prefix}track {len(self.trackers)}", self.ctx)
+            self.trackers.append(tracker)
+            self.tracked.append(z3.Implies(tracker, assertion.formula))
+            self.named[tracker.get_id()] = (assertion.kind, assertion.name)
+        self.solver = self._solver(self.formulas)
         self.explainer = None
         if self.encoding.kept:
             names = sorted({f"{k.kind} {k.name!r}" for k in self.encoding.kept})
             warnings.warn(f"The encoding keeps {len(self.encoding.kept)} atoms as written, in "
-                          f"{', '.join(names)}; queries on them may be undecided.", stacklevel=2)
+                          f"{', '.join(names)}; queries on them may be undecided, and the "
+                          f"solvers' memory may grow with every check.", stacklevel=2)
 
     # Queries
 
@@ -100,14 +118,17 @@ class Engine:
         ----------
         sigma : mapping of str to value
             The (partial) assignment, with values as in the spec. The value of the variable
-            itself, if any, is ignored.
+            itself, if any, is ignored; for one value of a SomeOfVar, only that value's part.
         name : str
             The name of the variable.
         value : str, frozenset, int, float or bool
-            A value as in the spec. For a SomeOfVar, the whole subset.
+            A value as in the spec. For a SomeOfVar, a whole subset, or one of its values: can
+            the value be in the subset, with the other values as the assignment has them?
         """
+        if isinstance(self.spec.variable(name), ExternalVar):
+            return True
         undecided = {}
-        literals = self._assumptions(sigma, exclude=name)
+        literals = [literal for literal, _ in self._assumptions(sigma, name, value)]
         answer = self._check(literals + list(self.encoding.literals(name, value)), undecided,
                              f"{name}={value!r}")
         _warn("valid", undecided)
@@ -117,9 +138,10 @@ class Engine:
         """Return, for each variable, which of its options are valid.
 
         The options are the values of a OneOfVar, True and False for a BoolVar, and the values
-        of a SomeOfVar, where a value is valid if it can be in the subset. An option is valid
-        (True), invalid (False) or undecided (None), given the assignment without the
-        variable's own value.
+        of a SomeOfVar, where a value is valid if it can be in the subset while the other values
+        stay in or out as the assignment has them. An option is valid (True), invalid (False)
+        or undecided (None), given the assignment without the variable's own value (for a
+        value of a SomeOfVar, without only that value's part).
 
         Parameters
         ----------
@@ -129,8 +151,7 @@ class Engine:
             Variables of kind OneOfVar, SomeOfVar or BoolVar.
         """
         undecided = {}
-        result = {name: self._row(self._assumptions(sigma, exclude=name), name, undecided)
-                  for name in names}
+        result = {name: self._row(sigma, name, undecided) for name in names}
         _warn("rows", undecided)
         return result
 
@@ -139,8 +160,8 @@ class Engine:
 
         A variable is implied only if every other value is invalid. For a SomeOfVar, the
         implied value is the subset, when each of its values is either forced into it or
-        excluded from it. As for rows, the variables are of kind OneOfVar, SomeOfVar or
-        BoolVar.
+        excluded from it, with the other values as the assignment has them. As for rows, the
+        variables are of kind OneOfVar, SomeOfVar or BoolVar.
 
         Parameters
         ----------
@@ -151,10 +172,10 @@ class Engine:
         """
         implied, undecided = {}, {}
         for name in names:
-            literals = self._assumptions(sigma, exclude=name)
-            row = self._row(literals, name, undecided)
+            row = self._row(sigma, name, undecided)
             if isinstance(self.spec.variable(name), SomeOfVar):
-                can_be_out = {v: self._check(literals + [z3.Not(literal)], undecided,
+                can_be_out = {v: self._check([a for a, _ in self._assumptions(sigma, name, v)]
+                                             + [z3.Not(literal)], undecided,
                                              f"{name} without {v!r}")
                               for v, literal in self._options(name)}
                 if all(row[v] is not None and can_be_out[v] is not None
@@ -175,7 +196,8 @@ class Engine:
             The (partial) assignment, with values as in the spec.
         """
         undecided = {}
-        answer = self._check(self._assumptions(sigma), undecided, "the assignment")
+        literals = [literal for literal, _ in self._assumptions(sigma)]
+        answer = self._check(literals, undecided, "the assignment")
         _warn("consistent", undecided)
         return answer
 
@@ -190,28 +212,25 @@ class Engine:
         ----------
         sigma : mapping of str to value
             The (partial) assignment, with values as in the spec. The value of the variable
-            itself, if any, is ignored.
+            itself, if any, is ignored; for one value of a SomeOfVar, only that value's part.
         name : str
             The name of the variable.
         value : str, frozenset, int, float or bool
-            A value as in the spec.
+            A value as in the spec. For a SomeOfVar, a whole subset, or one of its values: why
+            can the value not be in the subset, with the other values as the assignment has
+            them? The explanation may then name the variable itself.
         """
-        if self.explainer is None:
-            self._build_explainer()
-        owner, literals = {}, []
-        for other, other_value in sigma.items():
-            if other != name and not isinstance(self.spec.variable(other), ExternalVar):
-                for literal in self.encoding.literals(other, other_value):
-                    owner[literal.get_id()] = other
-                    literals.append(literal)
-        literals += self.encoding.literals(name, value)
-        undecided = {}
-        answer = self._check(self.trackers + literals, undecided, f"{name}={value!r}",
-                             self.explainer)
+        if isinstance(self.spec.variable(name), ExternalVar):
+            return None
+        assumed = self._assumptions(sigma, name, value)
+        owner = {literal.get_id(): variable for literal, variable in assumed}
+        literals = [literal for literal, _ in assumed] + list(self.encoding.literals(name, value))
+        undecided, solver = {}, self._explaining()
+        answer = self._check(self.trackers + literals, undecided, f"{name}={value!r}", solver)
         _warn("explain", undecided)
         if answer is not False:
             return None
-        core = self.explainer.unsat_core()
+        core = solver.unsat_core()
         return Explanation(
             assertions=frozenset(self.named[c.get_id()] for c in core if c.get_id() in self.named),
             variables=frozenset(owner[c.get_id()] for c in core if c.get_id() in owner),
@@ -219,38 +238,53 @@ class Engine:
 
     # Helpers
 
-    def _solver(self):
-        """Return a solver with the definitions of the encoding and the time limit."""
+    def _solver(self, formulas):
+        """Return a new solver with the definitions of the encoding, the formulas and the time
+        limit."""
         solver = z3.Solver(ctx=self.ctx)
         if self.timeout_ms is not None:
             solver.set("timeout", self.timeout_ms)
-        solver.add(list(self.encoding.definitions))
+        solver.add(list(self.encoding.definitions) + formulas)
         return solver
 
-    def _build_explainer(self):
-        """Build the solver for explanations, in which each assertion is switched on by its own
-        Boolean."""
-        self.explainer = self._solver()
-        self.trackers, self.named = [], {}
-        # An assertion that is true, e.g., the domain clause of a SomeOfVar, excludes nothing
-        for assertion in (a for a in self.encoding.assertions if not z3.is_true(a.formula)):
-            tracker = z3.FreshBool("track", self.ctx)
-            self.explainer.add(z3.Implies(tracker, assertion.formula))
-            self.trackers.append(tracker)
-            self.named[tracker.get_id()] = (assertion.kind, assertion.name)
+    def _explaining(self):
+        """Return the solver for explain, with every assertion behind its tracker."""
+        if self.explainer is None:
+            self.explainer = self._solver(self.tracked)
+        return self.explainer
 
-    def _assumptions(self, sigma, exclude=None):
-        """Return the literals of the assignment, without those of the excluded variable and of
-        ExternalVars."""
-        return [literal for name, value in sigma.items()
-                if name != exclude and not isinstance(self.spec.variable(name), ExternalVar)
-                for literal in self.encoding.literals(name, value)]
+    def _assumptions(self, sigma, name=None, value=None):
+        """Return the literals of the assignment that a query about the value of a variable
+        assumes, each with the name of its variable.
 
-    def _row(self, literals, name, undecided):
-        """Return whether each option of a variable is valid, given the literals of the rest of
-        the assignment."""
-        return {option: self._check(literals + [literal], undecided, f"{name}={option!r}")
-                for option, literal in self._options(name)}
+        The literals of ExternalVars and of the variable itself are left out. For one value of
+        a SomeOfVar, only the literal of that value is left out: the variable's other values
+        stay in or out as the assignment has them.
+        """
+        variable = self.spec.variable(name) if name is not None else None
+        one_value = isinstance(variable, SomeOfVar) and not isinstance(
+            value, (frozenset, set, list, tuple))
+        pairs = []
+        for other, other_value in sigma.items():
+            if isinstance(self.spec.variable(other), ExternalVar):
+                continue
+            literals = self.encoding.literals(other, other_value)
+            if other == name:
+                if not one_value:
+                    continue
+                # One literal per value of the SomeOfVar, in the order of its values
+                literals = [lit for v, lit in zip(variable.values, literals) if v != value]
+            pairs += [(literal, other) for literal in literals]
+        return pairs
+
+    def _row(self, sigma, name, undecided):
+        """Return whether each option of a variable is valid, given the rest of the
+        assignment."""
+        row = {}
+        for option, literal in self._options(name):
+            assumed = [lit for lit, _ in self._assumptions(sigma, name, option)]
+            row[option] = self._check(assumed + [literal], undecided, f"{name}={option!r}")
+        return row
 
     def _check(self, literals, undecided, label, solver=None):
         """Return True (sat), False (unsat) or None (unknown) for the theory and the literals.
@@ -273,7 +307,6 @@ class Engine:
             constant = self.encoding.constants[name]
             return [(True, constant), (False, z3.Not(constant))]
         raise ValueError(f"{variable._describe()} has no list of options.")
-
 
 
 def _warn(query, undecided):

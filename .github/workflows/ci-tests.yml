@@ -80,9 +80,11 @@ jobs:
           cd CESM/visualCaseGen/
           conda activate visualCaseGen
           pytest tests
-      # The kernel's slow tests, which the run above skips
+      # The kernel's slow tests, which the run above skips, each in its own process: their
+      # memory adds up in one process
       - name: Run slow kernel tests
         run: |
           cd CESM/visualCaseGen/
           conda activate visualCaseGen
-          pytest tests/5_kernel --all -m slow
+          pytest tests/5_kernel/test_encoding.py --all -m slow
+          pytest tests/5_kernel/test_engine.py --all -m slow

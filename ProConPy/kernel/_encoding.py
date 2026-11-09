@@ -3,8 +3,7 @@
 The spec writes the theory in z3 over string, integer, real and Boolean constants. Solving
 formulas over strings is slow, so the engine first translates the theory in its own z3
 context, into an equivalent encoding in which a OneOfVar and a SomeOfVar are each a set of
-Booleans. This translation is an automated step of the engine to improve runtime
-performance.
+Booleans.
 
 The encoding consists of:
  - a constant for each NumericVar (an integer or a real) and each BoolVar (a Boolean).
@@ -95,6 +94,8 @@ class Encoding:
        one indicator of each OneOfVar is true, and the linking clauses.
      - assertions: the rewritten assertions, with the kinds and names of Spec.assertions().
      - kept: the atoms kept as written.
+     - prefix: the start of the indicators' names, e.g., "!". No variable's name starts with
+       it, so a constant named with it never clashes with a variable.
     """
 
     spec: object
@@ -104,12 +105,15 @@ class Encoding:
     definitions: tuple
     assertions: tuple
     kept: tuple
+    prefix: str
 
     def literals(self, name, value):
         """Return the formulas, in the encoding's context, that say a variable takes a value.
 
-        A OneOfVar gives its indicator, a SomeOfVar the indicator or its negation for each of
-        its values, a NumericVar an equality, and a BoolVar its constant or its negation. A
+        A OneOfVar gives its indicator, and a SomeOfVar, for a subset, the indicator or its
+        negation for each of its values, or, for one of its values, the indicator of that value,
+        i.e., the value is in the subset. A NumericVar gives an equality, and a BoolVar its
+        constant or its negation. A
         number outside the bounds of its NumericVar is accepted. The bounds are part of the
         theory, so a solver check that assumes such a number is unsatisfiable.
 
@@ -118,11 +122,17 @@ class Encoding:
         name : str
             The name of the variable.
         value : str, frozenset, int, float or bool
-            A value as in the spec. A SomeOfVar also accepts a set, list or tuple.
+            A value as in the spec. For a SomeOfVar, a subset (a frozenset, set, list or
+            tuple) or one of its values.
         """
         variable = self.spec.variable(name)
         if isinstance(variable, SomeOfVar) and isinstance(value, (set, list, tuple)):
             value = frozenset(value)
+        if isinstance(variable, SomeOfVar) and not isinstance(value, frozenset):
+            problem = variable._value_problem(frozenset({value}))
+            if problem:
+                raise ValueError(f"{value!r} for {variable._describe()}: {problem}.")
+            return (self.indicators[(name, value)],)
         if isinstance(variable, NumericVar):
             problem = _number_problem(variable.type, value)
         elif isinstance(variable, (OneOfVar, SomeOfVar, BoolVar)):
@@ -244,7 +254,8 @@ class _Encoder:
                      if atom.get_id() in self.reasons)
         return Encoding(self.spec, self.ctx, MappingProxyType(self.constants),
                         MappingProxyType(self.indicators),
-                        tuple(self.definitions + list(self.links.values())), tuple(encoded), kept)
+                        tuple(self.definitions + list(self.links.values())), tuple(encoded), kept,
+                        self.prefix)
 
     def _declare(self):
         """Make the constants, the indicators, and the condition that at most one indicator of
@@ -252,6 +263,7 @@ class _Encoder:
         prefix = "!"
         while any(name.startswith(prefix) for name in self.variables):
             prefix += "!"
+        self.prefix = prefix
         for name, variable in self.variables.items():
             if isinstance(variable, OneOfVar):
                 indicators = [z3.Bool(f"{prefix}{name}={json.dumps(v)}", self.ctx)
@@ -266,18 +278,31 @@ class _Encoder:
                 self.constants[name] = variable.translate(self.ctx)
 
     def _rewrite(self, expr):
-        """Return expr rewritten in the encoding's context."""
-        key = expr.get_id()
-        if key not in self.rewritten:
-            if z3.is_true(expr) or z3.is_false(expr):
-                result = z3.BoolVal(z3.is_true(expr), self.ctx)
-            elif _is_connective(expr):
+        """Return expr rewritten in the encoding's context.
+
+        A connective is rewritten after its parts. The parts wait on a stack, not in nested
+        calls, so a formula of any depth can be rewritten.
+        """
+        todo = [expr]
+        while todo:
+            current = todo[-1]
+            key = current.get_id()
+            if key in self.rewritten:
+                todo.pop()
+            elif z3.is_true(current) or z3.is_false(current):
+                self.rewritten[key] = z3.BoolVal(z3.is_true(current), self.ctx)
+            elif _is_connective(current):
+                parts = current.children()
+                waiting = [p for p in parts if p.get_id() not in self.rewritten]
+                if waiting:
+                    todo.extend(waiting)
+                    continue
                 # The same connective, in the encoding's context, over the rewritten parts
-                result = expr.decl().translate(self.ctx)(*map(self._rewrite, expr.children()))
+                self.rewritten[key] = current.decl().translate(self.ctx)(
+                    *[self.rewritten[p.get_id()] for p in parts])
             else:
-                result = self._rewrite_atom(expr)
-            self.rewritten[key] = result
-        return self.rewritten[key]
+                self.rewritten[key] = self._rewrite_atom(current)
+        return self.rewritten[expr.get_id()]
 
     def _rewrite_atom(self, atom):
         """Return an atom rewritten by the first rule that applies."""

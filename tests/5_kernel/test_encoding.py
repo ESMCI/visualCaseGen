@@ -296,6 +296,17 @@ def test_encoding_is_immutable_and_in_its_context(xyz):
     assert isinstance(encoding.indicators, MappingProxyType)
 
 
+def test_formulas_of_any_depth():
+    """A formula thousands of connectives deep is rewritten without nested calls."""
+    x = OneOfVar("x", ("a", "b"))
+    formula = x == "b"
+    for depth in range(3000):
+        formula = Or(formula, x == "b") if depth % 2 else And(formula, x != "a")
+    encoding = encode(flat([x], formula), z3.Context())
+    assert holds(encoding, rewritten(encoding), {"x": "b"}) is True
+    assert holds(encoding, rewritten(encoding), {"x": "a"}) is False
+
+
 def test_number_values():
     tiles = OneOfVar("tiles", (1, 4, 16))
     ratio = OneOfVar("ratio", (0.1, 1, 2.5))
@@ -341,10 +352,13 @@ def test_literals():
     assert len(literals) == len(expected)
     assert all(a.eq(e) for a, e in zip(literals, expected))
     assert encoding.literals("s", frozenset())[0].eq(Not(i("s", "u")))
+    # One value of a SomeOfVar: the value is in the subset
+    assert len(encoding.literals("s", "v")) == 1 and encoding.literals("s", "v")[0].eq(i("s", "v"))
+    assert encoding.prefix == "!"
     # The bounds are part of the theory, not of the literal
     bounded = encode(flat([NumericVar("m", "int", 0, 5)], z3.BoolVal(True)), z3.Context())
     assert bounded.literals("m", 9)[0].eq(bounded.constants["m"] == 9)
-    for name, value in (("x", "c"), ("s", {"w"}), ("k", True), ("k", "4"), ("k", 0.2),
+    for name, value in (("x", "c"), ("s", {"w"}), ("s", "w"), ("k", True), ("k", "4"), ("k", 0.2),
                         ("n", 0.5), ("b", 1), ("path", "/tmp")):
         with pytest.raises(ValueError):
             encoding.literals(name, value)

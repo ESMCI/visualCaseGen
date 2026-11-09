@@ -139,6 +139,29 @@ def test_explain_a_choice_judged_against_a_value_it_replaces():
     assert engine.explain({}, "p", "b") is None
 
 
+def test_explain_names_domain_and_bounds_clauses():
+    """A reason can be a variable's domain clause or a NumericVar's bounds."""
+    x, y = OneOfVar("x", ("a", "b")), OneOfVar("y", ("on", "off"))
+    n = NumericVar("n", "int", 0, 5)
+    spec = flat([x, y, n], [Constraint("no x", Implies(y == "on", And(x != "a", x != "b")), ""),
+                            Constraint("big n", Implies(y == "off", n > 5), "")])
+    engine = Engine(spec)
+    assert engine.explain({}, "y", "on").assertions == {("constraint", "no x"), ("domain", "x")}
+    assert engine.explain({}, "y", "off").assertions == {("constraint", "big n"), ("bounds", "n")}
+
+
+def test_explain_leaves_out_the_old_value():
+    """An explanation of a new value of x never names x: its old value is not assumed."""
+    x, y = OneOfVar("x", ("a", "b", "c")), OneOfVar("y", ("p", "q"))
+    spec = flat([x, y], [Constraint("c needs q", Implies(x == "c", y == "q"), "")])
+    engine = Engine(spec)
+    sigma = {"x": "a", "y": "p"}
+    assert engine.valid(sigma, "x", "b") is True
+    explanation = engine.explain(sigma, "x", "c")
+    assert explanation.assertions == {("constraint", "c needs q")}
+    assert explanation.variables == {"y"}
+
+
 def test_explain_names_tables_and_domains():
     x = OneOfVar("x", ("a", "b"))
     b = BoolVar("b")
@@ -190,6 +213,64 @@ def test_external_variables_are_left_out():
     # Only the variables with options have rows; a NumericVar or ExternalVar has none
     with pytest.raises(ValueError, match="no list of options"):
         engine.implied(sigma, ["path"])
+    # An ExternalVar takes any value
+    assert engine.valid(sigma, "path", "/tmp/other") is True
+    assert engine.explain(sigma, "path", "/tmp/other") is None
+
+
+def test_values_of_a_some_of_var_one_at_a_time():
+    """valid and explain take one value of a SomeOfVar, as an entry of rows does."""
+    x, s = OneOfVar("x", ("a", "b")), SomeOfVar("s", ("u", "v"))
+    spec = flat([x, s], [Constraint("v needs b", Implies(Has(s, "v"), x == "b"), ""),
+                         Constraint("a needs u", Implies(x == "a", Has(s, "u")), "")])
+    engine = Engine(spec)
+    sigma = {"x": "a"}
+    assert engine.rows(sigma, ["s"]) == {"s": {"u": True, "v": False}}
+    assert engine.valid(sigma, "s", "u") is True and engine.valid(sigma, "s", "v") is False
+    explanation = engine.explain(sigma, "s", "v")
+    assert explanation.assertions == {("constraint", "v needs b")}
+    assert explanation.variables == {"x"}
+    assert engine.explain(sigma, "s", "u") is None
+    # A whole subset is still accepted
+    assert engine.valid(sigma, "s", frozenset({"u"})) is True
+    assert engine.valid(sigma, "s", frozenset({"v"})) is False
+    with pytest.raises(ValueError, match="'w' is not one of its values"):
+        engine.valid(sigma, "s", "w")
+
+
+def test_a_some_of_var_value_is_judged_with_the_other_values_as_chosen():
+    """With "energy" chosen and a constraint against "energy" and "mass" together, "mass" is
+    invalid: adding it to the choice would break the constraint. The row, valid, explain and
+    the whole subset agree."""
+    s = SomeOfVar("diagnostics", ("energy", "mass", "heat"))
+    exclusive = Constraint("one of energy and mass",
+                           Implies(Has(s, "energy"), z3.Not(Has(s, "mass"))), "")
+    engine = Engine(flat([s], [exclusive]))
+    sigma = {"diagnostics": frozenset({"energy"})}
+    assert engine.rows(sigma, ["diagnostics"]) == {
+        "diagnostics": {"energy": True, "mass": False, "heat": True}}
+    assert engine.valid(sigma, "diagnostics", "mass") is False
+    assert engine.valid(sigma, "diagnostics", frozenset({"energy", "mass"})) is False
+    explanation = engine.explain(sigma, "diagnostics", "mass")
+    assert explanation.assertions == {("constraint", "one of energy and mass")}
+    assert explanation.variables == {"diagnostics"}
+    # A whole subset replaces the choice: "mass" alone is valid
+    assert engine.valid(sigma, "diagnostics", frozenset({"mass"})) is True
+    # Without "energy" chosen, "mass" can be added
+    assert engine.rows({"diagnostics": frozenset({"heat"})}, ["diagnostics"]) == {
+        "diagnostics": {"energy": True, "mass": True, "heat": True}}
+    assert engine.implied(sigma, ["diagnostics"]) == {}
+
+
+@pytest.mark.parametrize("name", ["track!0", "!track 0"])
+def test_trackers_never_take_a_variable_name(name):
+    """A variable named like a tracker stays a variable of its own."""
+    x, b = OneOfVar("x", ("a", "b")), BoolVar(name)
+    engine = Engine(flat([b, x], [Constraint("c", Implies(b, x == "a"), "")]))
+    sigma = {name: False}
+    assert engine.valid(sigma, "x", "a") is True
+    assert engine.explain(sigma, "x", "a") is None
+    assert engine.explain({name: True}, "x", "b").variables == {name}
 
 
 def test_kept_atoms_warn_at_construction():
@@ -215,8 +296,8 @@ def test_engines_are_independent(physics_spec):
 @pytest.mark.slow
 def test_rows_and_explanations_agree_on_random_specs():
     """The solver for explanations has the same theory, so it explains exactly the options that
-    rows shows as invalid. It takes one to three minutes and 3 GB of memory or more, so it
-    runs only with --all."""
+    rows shows as invalid. Some random specs keep atoms as written, on which the solvers' memory
+    grows: the test takes one to two minutes and over 1 GB, so it runs only with --all."""
     rng = random.Random(20261108)
     invalid = valid = undecided = 0
     specs = 0
@@ -229,7 +310,7 @@ def test_rows_and_explanations_agree_on_random_specs():
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             engine = Engine(spec, timeout_ms=2000)
-        names = [v.name for v in spec.variables if isinstance(v, OneOfVar)]
+        names = [v.name for v in spec.variables if isinstance(v, (OneOfVar, SomeOfVar))]
         for i in range(4):
             # Half from a model of the theory, so that the rows have valid options
             sigma = (model_assignment if i % 2 else random_assignment)(
@@ -244,7 +325,9 @@ def test_rows_and_explanations_agree_on_random_specs():
                         assert explanation is None, (spec.assertions(), sigma, name, option)
                     elif explanation is not None:
                         invalid += 1
-                        assert explanation.variables <= set(sigma) - {name}
+                        # For a value of a SomeOfVar, the variable's other values may be named
+                        own = {name} if isinstance(spec.variable(name), OneOfVar) else set()
+                        assert explanation.variables <= set(sigma) - own
                     else:
                         undecided += 1  # the explaining check reached the time limit
     print(f"\n15 specs, 60 assignments: {valid} valid and {invalid} invalid options agree, "
