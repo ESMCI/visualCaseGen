@@ -1,5 +1,6 @@
 """Tests for the declarations of a spec: variables, formulas, constraints, tables and pipelines."""
 
+import dataclasses
 from fractions import Fraction
 
 import pytest
@@ -13,6 +14,19 @@ from ProConPy.kernel.spec import (
 )
 
 S = z3.String
+
+
+def SET(name):
+    """Return the z3 set constant of a SomeOfVar of strings named name."""
+    return z3.Const(name, z3.SetSort(z3.StringSort()))
+
+
+def set_of(*values):
+    """Return the z3 set literal of the given strings."""
+    result = z3.EmptySet(z3.StringSort())
+    for value in values:
+        result = z3.SetAdd(result, z3.StringVal(value))
+    return result
 
 
 def spec(variables, pipeline, constraints=(), tables=()):
@@ -41,7 +55,8 @@ def case(build, error, match, id):
 def test_variables_are_z3_constants():
     x = OneOfVar("x", ("0", "1"))
     assert x.eq(S("x")) and z3.is_const(x)
-    assert SomeOfVar("s", ("a",)).eq(S("s"))
+    assert SomeOfVar("s", ("a",)).eq(SET("s"))
+    assert SomeOfVar("k", (1, 4)).eq(z3.Const("k", z3.SetSort(z3.IntSort())))
     assert NumericVar("n", "int").eq(z3.Int("n"))
     assert NumericVar("t", "real").eq(z3.Real("t"))
     assert BoolVar("b").eq(z3.Bool("b"))
@@ -53,7 +68,7 @@ def test_variables_are_z3_constants():
 def test_variables_in_sets_and_dictionaries():
     # As for z3 constants, the same name and sort count as the same
     a = OneOfVar("x", ("0", "1"))
-    b = SomeOfVar("x", ("p",), label="another declaration")
+    b = OneOfVar("x", ("p",), label="another declaration")
     assert hash(a) == hash(b) and bool(a == b)
     assert not bool(a == OneOfVar("y", ("0", "1")))
     assert len({a, b, NumericVar("x", "int")}) == 2
@@ -62,33 +77,57 @@ def test_variables_in_sets_and_dictionaries():
     assert p == p and p != ExternalVar("p") and len({p, ExternalVar("p")}) == 2
 
 
+def test_one_of_var_with_numbers():
+    tiles = OneOfVar("tiles", (1, 4, 16), default=4)
+    ratio = OneOfVar("ratio", [0.1, 1, 2.5])
+    physics = OneOfVar("physics", ("simple", "complex"))
+    assert (tiles.type, ratio.type, physics.type) == ("int", "real", "str")
+    assert tiles.eq(z3.Int("tiles")) and ratio.eq(z3.Real("ratio")) and physics.eq(S("physics"))
+    assert isinstance(tiles, OneOfVar) and isinstance(ratio, OneOfVar)
+    assert repr(tiles) == "OneOfVar(name='tiles', default=4, label=None, values=(1, 4, 16))"
+    # Numbers compare and combine as z3 integers and reals
+    cores = NumericVar("cores", "int")
+    assert (tiles <= cores).eq(z3.Int("tiles") <= z3.Int("cores"))
+    s = flat([tiles, ratio, cores], [Constraint(
+        "c", And(tiles == 4, ratio == 0.1, ratio != 1, In(tiles, [1, 16]), tiles + cores > 2), "")])
+    domains = {a.name: a.formula for a in s.assertions() if a.kind == "domain"}
+    assert domains["tiles"].eq(Or(z3.Int("tiles") == 1, z3.Int("tiles") == 4,
+                                  z3.Int("tiles") == 16))
+    assert domains["ratio"].eq(Or(z3.Real("ratio") == 0.1, z3.Real("ratio") == 1,
+                                  z3.Real("ratio") == 2.5))
+    # z3 reads 0.1 from its decimal text, so it is exactly 1/10
+    assert domains["ratio"].arg(0).arg(1).as_fraction() == Fraction(1, 10)
+
+
 def test_variable_kinds_store_their_fields():
-    method = OneOfVar("method", ["direct", "iterative"], default="direct", label="Method")
+    physics = OneOfVar("physics", ["simple", "complex"], default="simple", label="Physics")
     features = SomeOfVar("features", ["logging", "profiling"], default=["logging"])
-    tolerance = NumericVar("tolerance", "real", 0, 1, default=1e-6)
+    courant = NumericVar("courant", "real", 0, 1, default=1e-6)
     path = ExternalVar("path", default="/tmp/out")
-    assert method.values == ("direct", "iterative") and method.label == "Method"
+    assert physics.values == ("simple", "complex") and physics.label == "Physics"
     assert features.default == frozenset({"logging"})
-    assert (tolerance.type, tolerance.lower, tolerance.upper) == ("real", 0, 1)
+    assert (courant.type, courant.lower, courant.upper) == ("real", 0, 1)
     assert path.default == "/tmp/out" and path.label is None
     assert BoolVar("b").default is None and BoolVar("b", default=False).default is False
     with pytest.raises(AttributeError):
-        method.values = ("direct",)
+        physics.values = ("simple",)
 
 
 def test_has():
-    formula = Has(S("features"), "logging")
-    assert str(formula) == 'Contains(Concat("%", Concat(features, "%")), "%logging%")'
+    formula = Has(SET("features"), "logging")
+    assert str(formula) == 'features["logging"]'
+    assert formula.eq(z3.IsMember(z3.StringVal("logging"), SET("features")))
     assert formula_variables(formula) == {"features"}
+    assert str(Has(SomeOfVar("k", (1, 4)), 4)) == "k[4]"
 
 
 @pytest.mark.parametrize("value, holds", [
-    ("LT", True), ("CSO%LT", True), ("LT%CSO", True), ("LTX", False), ("MT%LTX", False),
-    ("", False),
+    (("LT",), True), (("CSO", "LT"), True), (("LTX",), False), (("MT", "LTX"), False),
+    ((), False),
 ])
-def test_has_is_membership_in_the_joined_text(value, holds):
-    s = S("s")
-    formula = z3.substitute(Has(s, "LT"), (s, z3.StringVal(value)))
+def test_has_is_set_membership(value, holds):
+    s = SET("s")
+    formula = z3.substitute(Has(s, "LT"), (s, set_of(*value)))
     assert z3.is_true(z3.simplify(formula)) == holds
 
 
@@ -102,7 +141,7 @@ def test_in():
 
 def test_formula_variables():
     x, y, n = S("x"), S("y"), z3.Int("n")
-    formula = Or(x == y, Not(Has(S("s"), "a")), Implies(n < 3, And(x == "1", x != "2")))
+    formula = Or(x == y, Not(Has(SET("s"), "a")), Implies(n < 3, And(x == "1", x != "2")))
     assert formula_variables(formula) == {"x", "y", "s", "n"}
     assert formula_variables(z3.BoolVal(True)) == frozenset()
     # A quantified constraint is accepted, and its bound variable is not a spec variable
@@ -143,13 +182,16 @@ DECLARATION_ERRORS = [
          "OneOfVar repeated value"),
     case(lambda: SomeOfVar("x", ("a", "b", "a")), SpecError, r"more than once: \['a'\]",
          "SomeOfVar repeated value"),
-    case(lambda: SomeOfVar("s", ("a", "")), SpecError, "empty or contain '%'", "empty element"),
-    case(lambda: SomeOfVar("s", ("a", "b%c")), SpecError, "empty or contain '%'",
-         "element with separator"),
+    case(lambda: SomeOfVar("s", ("a", ""), separator="%"), SpecError,
+         "whose text is empty or contains its separator '%'", "empty element"),
+    case(lambda: SomeOfVar("s", ("a", "b%c"), separator="%"), SpecError,
+         "whose text is empty or contains its separator '%'", "element with separator"),
+    case(lambda: SomeOfVar("s", ("a",), separator=""), TypeError, "separator .* non-empty",
+         "empty separator"),
     case(lambda: OneOfVar("x", ("a", "b"), default="c"), SpecError,
          "default of OneOfVar 'x' is invalid: 'c' is not one of", "OneOfVar default"),
     case(lambda: SomeOfVar("y", ("a", "b"), default=("a", "c")), SpecError,
-         r"default of SomeOfVar 'y' is invalid: \['c'\] are not", "SomeOfVar default"),
+         "default of SomeOfVar 'y' is invalid: 'c' is not one of its values", "SomeOfVar default"),
     *[case(lambda d=d: NumericVar("n", "int", 0, 10, default=d), SpecError, problem,
            f"int default {d!r}")
       for d, problem in [(-1, "below the lower bound 0"), (11, "above the upper bound 10"),
@@ -163,13 +205,12 @@ DECLARATION_ERRORS = [
     case(lambda: NumericVar("n", "float"), SpecError, "type 'float'", "unknown numeric type"),
     case(lambda: NumericVar("n", "real", 5, 1), SpecError, "lower bound 5 above upper bound 1",
          "bounds reversed"),
-    case(lambda: Has(S("s"), 1), TypeError, "needs a string value", "Has value not a string"),
+    case(lambda: Has(SET("s"), 1), TypeError, "invalid value: 1 is not a string",
+         "Has value not a string"),
     case(lambda: Has("s", "a"), TypeError, "z3 expression", "Has on a name"),
     case(lambda: Has("", "a"), TypeError, "z3 expression", "Has on an empty name"),
-    case(lambda: Has(z3.Int("n"), "a"), z3.Z3Exception, "Non-sequence", "Has on an integer"),
-    case(lambda: Has(S("s"), ""), SpecError, "must not be empty or contain '%'", "Has empty"),
-    case(lambda: Has(S("s"), "a%b"), SpecError, "must not be empty or contain '%'",
-         "Has with separator"),
+    case(lambda: Has(z3.Int("n"), "a"), TypeError, "Has needs a set", "Has on an integer"),
+    case(lambda: Has(S("s"), "a"), TypeError, "Has needs a set", "Has on a string"),
     case(lambda: In(S("x"), "ab"), TypeError, "not a string", "In values as a string"),
     case(lambda: In(S("x"), ["a", 1]), TypeError, "1 is not a string", "In mixed values"),
     case(lambda: In(z3.Int("n"), [1, 1.5]), TypeError, "not an integer", "In real for int"),
@@ -196,6 +237,32 @@ DECLARATION_ERRORS = [
     case(lambda: When(S("x") == "1", []), SpecError, "has no nodes", "When without nodes"),
     case(lambda: When(S("x"), [Stage("S", ())]), TypeError, "guard of a When",
          "guard not a formula"),
+    case(lambda: OneOfVar("x", ("a", 1)), TypeError,
+         "must all be strings or all be numbers", "OneOfVar mixed values"),
+    case(lambda: OneOfVar("x", (True, False)), TypeError, "all be numbers",
+         "OneOfVar Boolean values"),
+    case(lambda: OneOfVar("x", (0.5, float("inf"))), TypeError, "all be numbers",
+         "OneOfVar infinite value"),
+    case(lambda: OneOfVar("x", (1, 1.0)), SpecError, r"more than once: \[1\]",
+         "OneOfVar repeated number"),
+    case(lambda: OneOfVar("x", (1, 4), default=True), SpecError, "True is not an integer",
+         "OneOfVar Boolean default"),
+    case(lambda: OneOfVar("x", (1, 4), default="1"), SpecError, "'1' is not an integer",
+         "OneOfVar text default for numbers"),
+    case(lambda: SomeOfVar("s", (1, "a")), TypeError, "must all be strings",
+         "SomeOfVar mixed values"),
+    case(lambda: OneOfVar("n", range(1, 4)), TypeError, "must be a list or tuple",
+         "OneOfVar values in a range"),
+    case(lambda: SomeOfVar("s", {1, 2}), TypeError, "must be a list or tuple",
+         "SomeOfVar values in a set"),
+    case(lambda: SomeOfVar("k", (-1, 2), separator="-"), SpecError,
+         r"text is empty or contains its separator '-': \['-1'\]", "number with separator"),
+    case(lambda: SomeOfVar("k", (0.5, 1.5), separator="."), SpecError,
+         "contains its separator '.'", "decimal point as separator"),
+    case(lambda: Has(z3.Array("a", z3.IntSort(), z3.IntSort()), 1), TypeError,
+         "Has needs a set", "Has on an array"),
+    case(lambda: Has(z3.Const("b", z3.SetSort(z3.BoolSort())), True), TypeError,
+         "Has needs a set of strings, integers or reals", "Has on a set of Booleans"),
 ]
 
 
@@ -215,8 +282,8 @@ def numeric_bool_formula(formula):
 
 
 def someof_formula(formula):
-    """Return a flat spec with a SomeOfVar s, a OneOfVar x, and one constraint."""
-    return flat([SomeOfVar("s", ("a", "b")), OneOfVar("x", ("a", "b"))],
+    """Return a flat spec with a SomeOfVar s (separator "%"), a OneOfVar x, and one constraint."""
+    return flat([SomeOfVar("s", ("a", "b"), separator="%"), OneOfVar("x", ("a", "b"))],
                 [Constraint("C", formula, "message")])
 
 
@@ -254,17 +321,24 @@ SPEC_ERRORS = [
     case(lambda: flat(bits("x"), [Constraint(
              "C", z3.Function("f", z3.StringSort(), z3.BoolSort())(S("x")), "m")]),
          SpecError, "applies the function 'f', which the formula declares", "foreign function"),
-    case(lambda: flat(bits("x"), [Constraint("C", Has(S("x"), "1"), "m")]), SpecError,
-         "applies Has to OneOfVar 'x'; Has applies only to a", "Has on a OneOfVar"),
     *[case(lambda f=f: someof_formula(f), SpecError,
-           f"Constraint 'C' uses SomeOfVar 's' in {atom}; a SomeOfVar can appear only in Has",
-           f"SomeOfVar in {atom}")
+           f"Constraint 'C' uses the text of SomeOfVar 's' in {atom}; the text can appear only "
+           f"in an equality with a literal", f"SomeOfVar text in {atom}")
       for f, atom in [
           (z3.Contains(S("s"), "a"), r'Contains\(s, "a"\)'),
           (S("s") == S("x"), "s == x"),
           (z3.Length(S("s")) > 1, r"Length\(s\)"),
-          (Has(S("s") + "x", "a"), r'Concat\(s, "x"\)'),
       ]],
+    *[case(lambda f=f: someof_formula(f), SpecError,
+           f"Constraint 'C' uses SomeOfVar 's' in {atom}; a SomeOfVar can appear only in Has",
+           f"SomeOfVar in {atom}")
+      for f, atom in [
+          (z3.IsSubset(SET("s"), set_of("a")), r"subset\(s, .*\)"),
+          (SET("s") == set_of("a"), r"s == Store\(.*\)"),
+      ]],
+    case(lambda: flat([SomeOfVar("s", ("a", "b"))], [Constraint("C", S("s") == "a", "m")]),
+         SpecError, r"as a String constant; expected a Set\(String\) constant or, as its text, "
+         "a String constant, if it declares a separator", "SomeOfVar text without a separator"),
     case(lambda: flat(EXTERNAL, [Constraint("C", Implies(S("x") == "1", S("p") == "/tmp"), "m")]),
          SpecError, 'Constraint \'C\' uses ExternalVar \'p\' in p == "/tmp"; an ExternalVar '
          "cannot appear in a formula", "ExternalVar in a constraint"),
@@ -275,19 +349,21 @@ SPEC_ERRORS = [
     case(lambda: flat(EXTERNAL, tables=[Table("u", ("x",), (("0",),), guard=S("p") == "/tmp")]),
          SpecError, "guard of table 'u' uses ExternalVar 'p'", "ExternalVar in a table guard"),
     case(lambda: flat(bits("x"), [Constraint("C", S("x") == "2", "m")]), SpecError,
-         "compares OneOfVar 'x' with '2' in x == \"2\", which is not one of its values",
+         "uses OneOfVar 'x' in x == \"2\"; '2' is not one of its values",
          "OneOfVar literal not a value"),
     case(lambda: flat(bits("x"), [Constraint("C", S("x") != "yes", "m")]), SpecError,
-         "compares OneOfVar 'x' with 'yes'", "OneOfVar != literal not a value"),
+         "'yes' is not one of its values", "OneOfVar != literal not a value"),
     case(lambda: flat(bits("x"), [Constraint("C", In(S("x"), ["0", "2"]), "m")]), SpecError,
-         "compares OneOfVar 'x' with '2'", "In with a value not a value"),
-    case(lambda: someof_formula(Has(S("s"), "zz")), SpecError,
-         r"uses \['zz'\] in .*, which are not values of SomeOfVar 's'", "Has value not a value"),
+         "uses OneOfVar 'x' in x == \"2\"; '2'", "In with a value not a value"),
+    case(lambda: someof_formula(Has(SET("s"), "zz")), SpecError,
+         r"uses SomeOfVar 's' in s\[\"zz\"\]; 'zz' is not one of its values",
+         "Has value not a value"),
     case(lambda: someof_formula(S("s") == "a%zz"), SpecError,
-         r"uses \['zz'\] in s == \"a%zz\", which are not values", "joined literal not values"),
-    case(lambda: flat([SomeOfVar("s", ("a", "b")), OneOfVar("x", ("0", "1"))],
+         r"uses SomeOfVar 's' in s == \"a%zz\"; 'zz' is not", "joined literal not values"),
+    case(lambda: flat([SomeOfVar("s", ("a", "b"), separator="%"), OneOfVar("x", ("0", "1"))],
                       tables=[Table("t", ("x",), (("0",),), guard=S("s") == "zz")]),
-         SpecError, r"guard of table 't' uses \['zz'\]", "table guard literal not a value"),
+         SpecError, "guard of table 't' uses SomeOfVar 's' in .*; 'zz' is not",
+         "table guard literal not a value"),
     case(lambda: flat(bits("x"), tables=[Table("t", ("x", "q"), ())]), SpecError,
          "Table 't' uses variable 'q', which is not declared", "table column not declared"),
     case(lambda: flat(bits("x"), tables=[Table("t", ("x",), (("0",),), guard=S("q") == "1")]),
@@ -296,7 +372,7 @@ SPEC_ERRORS = [
          "Table 't', row 1, column 'x': '2' is not one of its", "table value not a OneOfVar value"),
     case(lambda: flat([SomeOfVar("s", ("a", "b"))],
                       tables=[Table("t", ("s",), ((frozenset({"a", "c"}),),))]),
-         SpecError, r"column 's': \['c'\] are not among its values", "table subset not a subset"),
+         SpecError, "column 's': 'c' is not one of its values", "table subset not a subset"),
     case(lambda: flat([BoolVar("b")], tables=[Table("t", ("b",), ((True,), (1,)))]), SpecError,
          "row 1, column 'b': 1 is not True or False", "table value not a bool"),
     case(lambda: spec(bits("x", "y"),
@@ -322,6 +398,11 @@ SPEC_ERRORS = [
                   [Stage("T", ["y"])])]),
          SpecError, "contains the quantified formula .*; a guard is quantifier-free",
          "quantified guard"),
+    case(lambda: flat([OneOfVar("t", (1, 4))], [Constraint("C", z3.Int("t") == 5, "m")]),
+         SpecError, "uses OneOfVar 't' in t == 5; 5 is not one of its values",
+         "integer literal not a value"),
+    case(lambda: flat([OneOfVar("r", (0.1, 1))], [Constraint("C", z3.Real("r") != 0.2, "m")]),
+         SpecError, "uses OneOfVar 'r' in .*; 1/5 is not", "real literal not a value"),
 ]
 
 
@@ -335,20 +416,20 @@ def test_spec_error(build, error, match):
 
 
 @pytest.mark.parametrize("formula", [
-    Has(S("s"), "a"), S("s") == "a%b", S("s") != "a", "a" == S("s"), In(S("s"), ["a", "a%b"]),
+    Has(SET("s"), "a"), S("s") == "a%b", S("s") != "a", "a" == S("s"), In(S("s"), ["a", "a%b"]),
 ])
-def test_someof_in_has_or_equality_with_a_literal(formula):
+def test_someof_in_has_or_its_text_in_equality_with_a_literal(formula):
     someof_formula(formula)
 
 
 def test_numeric_someof_and_bool_variables_in_formulas():
     variables = [NumericVar("n", "int"), NumericVar("t", "real"), SomeOfVar("s", ("a", "b")),
                  BoolVar("b")]
-    formula = Implies(Has(S("s"), "a"), And(z3.Int("n") > 2, z3.Real("t") <= 0.5))
+    formula = Implies(Has(SET("s"), "a"), And(z3.Int("n") > 2, z3.Real("t") <= 0.5))
     guard = z3.Bool("b")
     pipeline = [Stage("S", ["b"]), When(guard, [Stage("T", ["n", "t", "s"])])]
     spec(variables, pipeline, [Constraint("C", formula, "message"),
-                               Constraint("D", Implies(guard, Has(S("s"), "b")), "message")])
+                               Constraint("D", Implies(guard, Has(SET("s"), "b")), "message")])
 
 
 def test_stage_without_variables():
@@ -440,80 +521,80 @@ def test_option_lists_as_tables():
 # Pipelines and the theory
 
 
-def solver_spec():
-    """Return a spec of a linear solver setup with a When, a Choice and a nested Choice.
+def physics_spec():
+    """Return a spec of a model setup with a When, a Choice and a nested Choice.
 
     The formulas use the declarations directly, since each is its own z3 constant.
     """
-    method = OneOfVar("method", ("direct", "iterative"))
-    factorization = OneOfVar("factorization", ("lu", "cholesky"))
-    iteration = OneOfVar("iteration", ("cg", "gmres", "jacobi"))
-    preconditioner = OneOfVar("preconditioner", ("none", "ilu", "amg"), default="none")
+    physics = OneOfVar("physics", ("simple", "complex"))
+    closure = OneOfVar("closure", ("constant", "linear"))
+    scheme = OneOfVar("scheme", ("rk2", "rk4", "implicit"))
+    coupling = OneOfVar("coupling", ("none", "weak", "strong"), default="none")
     features = SomeOfVar("features", ("logging", "profiling"), default=frozenset())
     variables = [
-        method, factorization, iteration, NumericVar("restart", "int", 1, None, default=30),
-        OneOfVar("smoother", ("none", "damped")), NumericVar("tolerance", "real", 0, 1),
-        preconditioner, features, ExternalVar("output_path"),
+        physics, closure, scheme, NumericVar("substeps", "int", 1, None, default=4),
+        OneOfVar("filter", ("none", "damped")), NumericVar("courant", "real", 0, 1),
+        coupling, features, ExternalVar("output_path"),
     ]
     pipeline = [
-        Stage("Method", ["method"]),
+        Stage("Physics", ["physics"]),
         Choice([
-            When(method == "direct", [Stage("Factorization", ["factorization"])]),
-            When(method == "iterative", [
-                Stage("Iteration", ["iteration"]),
+            When(physics == "simple", [Stage("Closure", ["closure"])]),
+            When(physics == "complex", [
+                Stage("Scheme", ["scheme"]),
                 Choice([
-                    When(In(iteration, ["cg", "gmres"]), [
-                        Stage("Krylov", ["restart"], "apply-defaults"),
+                    When(In(scheme, ["rk2", "rk4"]), [
+                        Stage("Substeps", ["substeps"], "apply-defaults"),
                     ]),
-                    When(iteration == "jacobi", [Stage("Smoother", ["smoother"])]),
+                    When(scheme == "implicit", [Stage("Filter", ["filter"])]),
                 ]),
-                Stage("Tolerance", ["tolerance"]),
+                Stage("Courant", ["courant"]),
             ]),
         ]),
-        When(method == "iterative", [Stage("Preconditioner", ["preconditioner"])]),
+        When(physics == "complex", [Stage("Coupling", ["coupling"])]),
         Stage("Output", ["features", "output_path"], {"apply-defaults", "require-confirm"}),
     ]
     constraints = [
-        Constraint("cholesky needs no preconditioner",
-                   Implies(factorization == "cholesky", preconditioner == "none"),
-                   "A Cholesky factorization does not use a preconditioner."),
+        Constraint("linear closure needs no coupling",
+                   Implies(closure == "linear", coupling == "none"),
+                   "A linear closure is not coupled."),
         Constraint("profiling needs logging",
                    Implies(Has(features, "profiling"), Has(features, "logging")),
                    "Profiling writes to the log."),
     ]
     tables = [
-        Table("preconditioners", ("iteration", "preconditioner"),
-              (("cg", "none"), ("cg", "ilu"), ("gmres", "ilu"), ("gmres", "amg"),
-               ("jacobi", "none")),
-              guard=method == "iterative", provenance="solver documentation"),
+        Table("couplings", ("scheme", "coupling"),
+              (("rk2", "none"), ("rk2", "weak"), ("rk4", "weak"), ("rk4", "strong"),
+               ("implicit", "none")),
+              guard=physics == "complex", provenance="model documentation"),
     ]
     return Spec(variables, constraints, tables, pipeline)
 
 
 def test_flattened_order_and_policies():
-    order = stages(solver_spec().pipeline)
+    order = stages(physics_spec().pipeline)
     assert [stage.name for stage in order] == [
-        "Method", "Factorization", "Iteration", "Krylov", "Smoother", "Tolerance",
-        "Preconditioner", "Output",
+        "Physics", "Closure", "Scheme", "Substeps", "Filter", "Courant",
+        "Coupling", "Output",
     ]
     policies = {stage.name: stage.policy for stage in order}
-    assert policies["Krylov"] == {"apply-defaults"}
+    assert policies["Substeps"] == {"apply-defaults"}
     assert policies["Output"] == {"apply-defaults", "require-confirm"}
-    assert policies["Method"] == frozenset()
+    assert policies["Physics"] == frozenset()
 
 
 def test_path_conditions():
-    s = solver_spec()
-    method, iteration = S("method"), S("iteration")
-    iterative = method == "iterative"
+    s = physics_spec()
+    physics, scheme = S("physics"), S("scheme")
+    complex_ = physics == "complex"
     expected = {
-        "Method": z3.BoolVal(True),
-        "Factorization": method == "direct",
-        "Iteration": iterative,
-        "Krylov": And(iterative, Or(iteration == "cg", iteration == "gmres")),
-        "Smoother": And(iterative, iteration == "jacobi"),
-        "Tolerance": iterative,
-        "Preconditioner": iterative,
+        "Physics": z3.BoolVal(True),
+        "Closure": physics == "simple",
+        "Scheme": complex_,
+        "Substeps": And(complex_, Or(scheme == "rk2", scheme == "rk4")),
+        "Filter": And(complex_, scheme == "implicit"),
+        "Courant": complex_,
+        "Coupling": complex_,
         "Output": z3.BoolVal(True),
     }
     for name, condition in expected.items():
@@ -523,38 +604,38 @@ def test_path_conditions():
 
 
 def test_variables_before():
-    s = solver_spec()
-    assert variables_before(s.pipeline, "Method") == ()
-    assert variables_before(s.pipeline, "Iteration") == ("method", "factorization")
-    assert variables_before(s.pipeline, "Smoother") == (
-        "method", "factorization", "iteration", "restart")
+    s = physics_spec()
+    assert variables_before(s.pipeline, "Physics") == ()
+    assert variables_before(s.pipeline, "Scheme") == ("physics", "closure")
+    assert variables_before(s.pipeline, "Filter") == (
+        "physics", "closure", "scheme", "substeps")
     assert variables_before(s.pipeline, "Output") == (
-        "method", "factorization", "iteration", "restart", "smoother", "tolerance",
-        "preconditioner")
+        "physics", "closure", "scheme", "substeps", "filter", "courant",
+        "coupling")
     with pytest.raises(KeyError, match="no stage named 'Plot'"):
         variables_before(s.pipeline, "Plot")
 
 
-def test_assertions_of_solver_spec():
-    s = solver_spec()
+def test_assertions_of_physics_spec():
+    s = physics_spec()
     assertions = s.assertions()
     assert [(a.kind, a.name) for a in assertions] == [
-        ("constraint", "cholesky needs no preconditioner"),
+        ("constraint", "linear closure needs no coupling"),
         ("constraint", "profiling needs logging"),
-        ("domain", "method"), ("domain", "factorization"), ("domain", "iteration"),
-        ("domain", "smoother"), ("domain", "preconditioner"), ("domain", "features"),
-        ("bounds", "restart"), ("bounds", "tolerance"),
-        ("table", "preconditioners"),
+        ("domain", "physics"), ("domain", "closure"), ("domain", "scheme"),
+        ("domain", "filter"), ("domain", "coupling"), ("domain", "features"),
+        ("bounds", "substeps"), ("bounds", "courant"),
+        ("table", "couplings"),
     ]
     by_name = {a.name: a.formula for a in assertions}
-    method, iteration, preconditioner = S("method"), S("iteration"), S("preconditioner")
-    tolerance = z3.Real("tolerance")
-    assert by_name["method"].eq(Or(method == "direct", method == "iterative"))
-    assert by_name["restart"].eq(z3.Int("restart") >= 1)
-    assert by_name["tolerance"].eq(And(tolerance >= 0, tolerance <= 1))
-    rows = [And(iteration == i, preconditioner == p) for i, p in (
-        ("cg", "none"), ("cg", "ilu"), ("gmres", "ilu"), ("gmres", "amg"), ("jacobi", "none"))]
-    assert by_name["preconditioners"].eq(Implies(method == "iterative", Or(rows)))
+    physics, scheme, coupling = S("physics"), S("scheme"), S("coupling")
+    courant = z3.Real("courant")
+    assert by_name["physics"].eq(Or(physics == "simple", physics == "complex"))
+    assert by_name["substeps"].eq(z3.Int("substeps") >= 1)
+    assert by_name["courant"].eq(And(courant >= 0, courant <= 1))
+    rows = [And(scheme == i, coupling == p) for i, p in (
+        ("rk2", "none"), ("rk2", "weak"), ("rk4", "weak"), ("rk4", "strong"), ("implicit", "none"))]
+    assert by_name["couplings"].eq(Implies(physics == "complex", Or(rows)))
     assert by_name["profiling needs logging"].eq(s.constraints[1].formula)
 
 
@@ -563,55 +644,86 @@ def test_assertions_of_set_and_bool_tables():
               Table("empty", ("b",), ())]
     s = flat([SomeOfVar("s", ("a", "b", "c")), BoolVar("b")], tables=tables)
     domain, t, empty = s.assertions()
-    has_a, has_b, has_c, b = Has(S("s"), "a"), Has(S("s"), "b"), Has(S("s"), "c"), z3.Bool("b")
+    has_a, has_b, has_c = (Has(SET("s"), v) for v in ("a", "b", "c"))
+    b = z3.Bool("b")
     assert t == Assertion("table", "t", Or(And(And(has_a, Not(has_b), Not(has_c)), b),
                                            And(And(Not(has_a), Not(has_b), Not(has_c)), Not(b))))
     assert empty.formula.eq(z3.BoolVal(False)) and domain.kind == "domain"
 
 
 def test_assertions_are_normalized():
-    s, x = S("s"), S("x")
-    sp = flat([SomeOfVar("s", ("a", "b")), OneOfVar("x", ("0", "1"))],
-              [Constraint("C", Implies(x == "1", s == "b%a"), "message")],
-              [Table("t", ("x",), (("0",),), guard=s == "a")])
+    text, s, x = S("s"), SET("s"), S("x")
+    sp = flat([SomeOfVar("s", ("a", "b"), separator="%"), OneOfVar("x", ("0", "1"))],
+              [Constraint("C", Implies(x == "1", text == "b%a"), "message")],
+              [Table("t", ("x",), (("0",),), guard=text == "a")])
     by_name = {a.name: a.formula for a in sp.assertions()}
     assert by_name["C"].eq(Implies(x == "1", And(Has(s, "a"), Has(s, "b"))))
     assert by_name["t"].eq(Implies(And(Has(s, "a"), Not(Has(s, "b"))), Or(And(x == "0"))))
 
 
-# Joined literals of a SomeOfVar
+# The text of a SomeOfVar
 
 
 def joined_spec():
-    """Return a spec with a SomeOfVar s of values a, b, c and a OneOfVar x."""
-    return flat([SomeOfVar("s", ("a", "b", "c")), OneOfVar("x", ("0", "1"))])
+    """Return a spec with a SomeOfVar s of values a, b, c, separator "%", and a OneOfVar x."""
+    return flat([SomeOfVar("s", ("a", "b", "c"), separator="%"), OneOfVar("x", ("0", "1"))])
 
 
-def test_normalize_compares_joined_literals_as_sets():
-    sp, s = joined_spec(), S("s")
+def test_normalize_compares_text_as_sets():
+    sp, text, s = joined_spec(), S("s"), SET("s")
     a_and_b = And(Has(s, "a"), Has(s, "b"), Not(Has(s, "c")))
-    assert sp.normalize(s == "b%a").eq(a_and_b)
-    assert sp.normalize("a%b" == s).eq(a_and_b)
-    assert sp.normalize(s != "a%b").eq(Not(a_and_b))
-    assert sp.normalize(s == "").eq(And(Not(Has(s, "a")), Not(Has(s, "b")), Not(Has(s, "c"))))
-    assert sp.normalize(s == "a%d").eq(z3.BoolVal(False))
+    assert sp.normalize(text == "b%a").eq(a_and_b)
+    assert sp.normalize(text == "a%b").eq(a_and_b)
+    assert sp.normalize("a%b" == text).eq(a_and_b)
+    assert sp.normalize(text != "a%b").eq(Not(a_and_b))
+    assert sp.normalize(text == "").eq(And(Not(Has(s, "a")), Not(Has(s, "b")), Not(Has(s, "c"))))
+    assert sp.normalize(text == "a%d").eq(z3.BoolVal(False))
     # Other atoms are unchanged
     other = Implies(S("x") == "1", Has(s, "a"))
     assert sp.normalize(other).eq(other)
 
 
-@pytest.mark.parametrize("text, holds", [("b%a", True), ("a%b", True), ("a", False),
-                                         ("a%b%c", False)])
-def test_normalized_equality_holds_for_every_order(text, holds):
-    sp, s = joined_spec(), S("s")
-    formula = z3.substitute(sp.normalize(s == "a%b"), (s, z3.StringVal(text)))
-    assert z3.is_true(z3.simplify(formula)) == holds
+def test_text_of_numbers():
+    """A SomeOfVar of integers, written as text with the separator ", "."""
+    tiles = SomeOfVar("tiles", (1, 4, 16), separator=", ")
+    sp = flat([tiles])
+    text, k = S("tiles"), z3.Const("tiles", z3.SetSort(z3.IntSort()))
+    assert sp.normalize(text == "16, 1").eq(And(Has(k, 1), Not(Has(k, 4)), Has(k, 16)))
+    assert sp.normalize(text == "1, 5").eq(z3.BoolVal(False))
+    with pytest.raises(SpecError, match="uses SomeOfVar 'tiles' in .*; '5' is not one of"):
+        flat([tiles], [Constraint("C", text == "1, 5", "m")])
+    with pytest.raises(SpecError, match="'5', '7' are not among its values"):
+        flat([tiles], [Constraint("C", text == "1, 5, 7", "m")])
+    # Each part is the text of a value exactly
+    for other in ["1,4", " 1, 4", "1, +4", "1.0, 4", "1, 4/1"]:
+        assert tiles._parse(other)[1], other
 
 
-@pytest.mark.parametrize("text, holds", [("", True), ("a", True), ("b%a", True),
-                                         ("a%b%a", True), ("a%d", False), ("%a", False),
-                                         ("a%", False), ("a%%b", False)])
-def test_someof_domain_clause(text, holds):
-    sp, s = joined_spec(), S("s")
+def test_values_are_stored_as_declared():
+    """A default equal to a declared value is stored as that value, e.g., 1.0 for 1."""
+    r = OneOfVar("r", (1.0, 2.5), default=1)
+    assert r.default == 1.0 and isinstance(r.default, float)
+    q = SomeOfVar("q", (1.0, 2.5), default=[1])
+    assert q.default == frozenset({1.0}) and all(isinstance(e, float) for e in q.default)
+
+
+def test_one_of_var_class_follows_values():
+    """The z3 class follows the values, also when dataclasses.replace changes them, and stays
+    when Python copies a variable without values."""
+    p = OneOfVar("p", ("a", "b"))
+    n = dataclasses.replace(p, values=(1, 2))
+    assert n.name == "p" and n.values == (1, 2) and n.sort() == z3.IntSort()
+    assert z3.is_bool(n <= 3)
+    back = dataclasses.replace(n, values=("c",))
+    assert back.values == ("c",) and back.sort() == z3.StringSort()
+    assert isinstance(OneOfVar.__new__(type(n)), type(n))
+
+
+@pytest.mark.parametrize("value, holds", [((), True), (("a",), True), (("b", "a"), True),
+                                          (("a", "d"), False), (("d",), False)])
+def test_someof_domain_clause(value, holds):
+    sp, s = joined_spec(), SET("s")
     domain = next(a.formula for a in sp.assertions() if a.name == "s")
-    assert z3.is_true(z3.simplify(z3.substitute(domain, (s, z3.StringVal(text))))) == holds
+    solver = z3.Solver()
+    solver.add(domain, s == set_of(*value))
+    assert (solver.check() == z3.sat) == holds

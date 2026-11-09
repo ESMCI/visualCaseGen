@@ -2,8 +2,8 @@
 
 A spec is plain data consisting of:
  - variables, each of one kind:
-    - OneOfVar: takes exactly one value from a fixed list.
-    - SomeOfVar: takes any subset of a fixed list, e.g., a set of optional features.
+    - OneOfVar: takes exactly one value from a fixed list of strings, integers or reals.
+    - SomeOfVar: takes any subset of a fixed list of strings, integers or reals.
     - NumericVar: an integer or a real with optional bounds (its type is "int" or "real").
     - BoolVar: true or false.
     - ExternalVar: a free-form value, such as a path, that the solver does not see.
@@ -16,29 +16,33 @@ Formulas are z3 Boolean expressions, and they mean what z3's semantics says, exc
 case below. In a formula, a variable is written as a z3 constant with its name, and every
 declaration except an ExternalVar is that constant, so declarations are used in formulas
 directly:
- - a OneOfVar or SomeOfVar as a string constant, e.g., z3.String("solver"). The engine does
-   not solve formulas over it as strings, but translates them into its own encoding first. A
-   SomeOfVar's subset is written as its elements joined by "%".
+ - a OneOfVar as a constant of the type of its values: a string, an integer or a real.
+ - a SomeOfVar as a z3 set constant of the type of its values.
  - a NumericVar as an integer or real constant, z3.Int(name) or z3.Real(name).
  - a BoolVar as a Boolean constant, z3.Bool(name), which is a formula by itself.
-Any z3 operation may combine them: comparisons, arithmetic, string functions such as PrefixOf,
-And, Or, Not, Implies and so on, e.g., z3.Implies(solver == "iterative", tolerance < 0.1) for
-a OneOfVar solver and a NumericVar tolerance. Two helpers build formulas:
+Before solving, the engine translates formulas over OneOfVars and SomeOfVars into its own
+encoding, and keeps as written only what it cannot translate. Any z3 operation may combine the
+variables: comparisons, arithmetic, string functions such as PrefixOf, And, Or, Not, Implies
+and so on, e.g., z3.Implies(physics == "complex", timestep < 0.1) for a OneOfVar physics and a
+NumericVar timestep. Two helpers build formulas:
  - Has(s, value), which holds when the value is in the subset that SomeOfVar s takes. It is
-   z3's own string test Contains(Concat("%", s, "%"), "%value%").
+   z3's set membership IsMember(value, s).
  - In(x, values), which holds when variable x takes one of the values. It is short for the
    Or of the equalities.
 
-The one case: an equality of a SomeOfVar with a joined literal compares sets, not text, so
-s == "b%a" holds when the subset is {a, b}, whatever the order. Spec.normalize(formula) gives a
-formula this meaning by writing each such equality as Has literals, and whatever evaluates a
-formula of the spec, such as a guard, evaluates its normalized form.
+The one case is the text of a SomeOfVar. A SomeOfVar may declare a separator, e.g., "%". Its
+subset can then also be written as text, its elements joined by the separator, and a formula
+may compare a string constant with the variable's name with such a text: z3.String("s") ==
+"b%a" holds when the subset is {a, b}, whatever the order. This lets formulas written over
+text be used as they are. Spec.normalize(formula) gives a formula this meaning by writing each
+such comparison as Has tests on the set, and whatever evaluates a formula of the spec, such as
+a guard, evaluates its normalized form.
 
 The spec defines the theory (Phi), i.e., the named formulas that every configuration must
 satisfy. Spec.assertions() returns them. The theory consists of:
  - the constraints, normalized.
  - a domain clause for each OneOfVar: it takes one of its values.
- - a domain clause for each SomeOfVar: its text is values joined by "%".
+ - a domain clause for each SomeOfVar: its set holds only its values.
  - the bounds of each NumericVar that has them.
  - each table, as "if the guard holds, the values of the columns form one of the rows".
 
@@ -70,8 +74,11 @@ The policy of a stage is a set of zero or more of these words (see session):
    the variables get those values and the stage completes without stopping.
 
 Each declaration checks itself when it is created:
- - OneOfVar and SomeOfVar list at least one value, and each value once. A value of a SomeOfVar
-   is not empty and contains no "%".
+ - OneOfVar and SomeOfVar list at least one value, in a list or tuple, and each value once.
+   The values are strings, integers, or numbers with at least one float; the variable is then
+   a string, an integer or a real. Strings mixed with numbers, e.g., "4" and 4, are rejected.
+   If a SomeOfVar has a separator, the text of each value, str(value), is not empty and does
+   not contain it.
  - a default is a value of its variable.
  - a Choice has at least two Whens, a When contains at least one node, and a policy uses only
    the three words above.
@@ -81,8 +88,8 @@ A Spec then checks how the declarations fit together:
  - every variable that a stage, guard, constraint or table uses is declared.
  - in a formula, each variable is a constant of the sort of its kind, and the formula uses
    only z3's own functions.
- - a SomeOfVar's constant appears only in Has or in an equality with a joined literal, Has is
-   applied only to a SomeOfVar, and no formula or table uses an ExternalVar.
+ - a SomeOfVar's set appears only in Has, and its text, if it has a separator, only in an
+   equality with a literal. No formula or table uses an ExternalVar.
  - stages do not share variables.
  - a guard is quantifier-free, so that it can be decided once its variables have values.
  - a guard uses only variables of stages that come, in the flattened order, before every
@@ -98,6 +105,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import FrozenInstanceError, dataclass, field
+from fractions import Fraction
 from types import MappingProxyType
 
 import z3
@@ -132,6 +140,7 @@ class Var:
             problem = self._value_problem(self.default)
             if problem:
                 raise SpecError(f"The default of {self._describe()} is invalid: {problem}.")
+            object.__setattr__(self, "default", self._declared(self.default))
         self._bind()
         object.__setattr__(self, "_frozen", True)
 
@@ -152,6 +161,10 @@ class Var:
         """Return why value is not a value of this variable, or None if it is one."""
         return None
 
+    def _declared(self, value):
+        """Return a valid value as the variable declares it, e.g., 1.0 for 1."""
+        return value
+
     def _bind(self):
         """Make the variable its z3 constant, for the kinds that have one."""
 
@@ -159,7 +172,7 @@ class Var:
 class _Constant:
     """The z3 side of a variable: the variable is the z3 constant with its name and sort.
 
-    So a variable can be used in formulas directly, e.g., solver == "iterative" builds a z3
+    So a variable can be used in formulas directly, e.g., physics == "complex" builds a z3
     formula. Comparing two variables builds a formula too; in sets and dictionaries, two
     variables count as the same when their names and sorts agree, as for any z3 constants.
     """
@@ -186,68 +199,178 @@ def _as_frozenset(value):
 
 
 def _check_values(variable, values):
-    """Return values as a tuple of distinct strings, or raise for an empty or repeated list."""
-    if isinstance(values, str):
-        raise TypeError(f"The values of {variable._describe()} must be a list of strings.")
+    """Return the values as a tuple and their type ("str", "int" or "real"), or raise for values
+    that are not a list or tuple, an empty or repeated list, or values of mixed types."""
+    if not isinstance(values, (list, tuple)):
+        raise TypeError(f"The values of {variable._describe()} must be a list or tuple, not "
+                        f"{values!r}.")
     values = tuple(values)
     if not values:
         raise SpecError(f"{variable._describe()} has no values.")
-    for value in values:
-        if not isinstance(value, str):
-            raise TypeError(f"{variable._describe()} has a value that is not a string: {value!r}.")
+    value_type = _values_type(values)
+    if value_type is None:
+        raise TypeError(f"The values of {variable._describe()} must all be strings or all be "
+                        f"numbers: {values!r}.")
     repeated = sorted({value for value in values if values.count(value) > 1})
     if repeated:
         raise SpecError(f"{variable._describe()} lists these values more than once: {repeated}.")
-    return values
+    return values, value_type
+
+
+def _values_type(values):
+    """Return "str" if the values are strings, "int" if they are integers, "real" if they are
+    numbers with at least one float, or None otherwise."""
+    if all(isinstance(v, str) for v in values):
+        return "str"
+    if all(isinstance(v, int) and not isinstance(v, bool) for v in values):
+        return "int"
+    if all(_number_problem("real", v) is None for v in values):
+        return "real"
+    return None
+
+
+# The z3 sort and the z3 literal of a value, by the type of the values ("str", "int", "real")
+_SORTS = MappingProxyType({"str": z3.StringSort, "int": z3.IntSort, "real": z3.RealSort})
+_LITERALS = MappingProxyType({"str": z3.StringVal, "int": z3.IntVal, "real": z3.RealVal})
+
+
+def _type_of(sort):
+    """Return "str", "int" or "real" for a string, integer or real sort, or None."""
+    return next((value_type for value_type, make in _SORTS.items() if make() == sort), None)
+
+
+def _type_problem(value_type, value):
+    """Return why value is not of the type ("str", "int" or "real"), or None if it is."""
+    if value_type == "str":
+        return None if isinstance(value, str) else f"{value!r} is not a string"
+    return _number_problem(value_type, value)
+
+
+def _member_problem(variable, value):
+    """Return why value is not one of the values of a OneOfVar or SomeOfVar, or None."""
+    problem = _type_problem(variable.type, value)
+    if problem is None and _value_of(variable, _exact(value)) is None:
+        problem = f"{value!r} is not one of its values"
+    return problem
 
 
 @dataclass(eq=False)
-class OneOfVar(_Constant, Var, z3.SeqRef):
-    """A variable that takes exactly one value from a fixed list. It is a z3 string constant."""
+class OneOfVar(_Constant, Var):
+    """A variable that takes exactly one value from a fixed list of strings, integers or real
+    numbers.
 
-    values: tuple[str, ...]
-
-    def _sort(self):
-        return z3.StringSort()
-
-    def _check_kind(self):
-        object.__setattr__(self, "values", _check_values(self, self.values))
-
-    def _value_problem(self, value):
-        if value not in self.values:
-            return f"{value!r} is not one of its values"
-        return None
-
-
-@dataclass(eq=False)
-class SomeOfVar(_Constant, Var, z3.SeqRef):
-    """A variable that takes any subset of a fixed list. It is a z3 string constant.
-
-    Its value is a frozenset. In formulas, the subset is written as its elements joined by "%".
+    It is a z3 constant of the type of its values: a string, an integer or a real. So it is
+    compared and combined as z3 does for that type, e.g., tiles <= cores for integers.
     """
 
-    values: tuple[str, ...]
+    values: tuple
+
+    def __new__(cls, *args, **kwargs):
+        # z3's classes give the operators their meaning, so the class follows the values' type.
+        # Without values, e.g., when Python copies a variable, the class stays as it is. Values
+        # that are not a list or tuple are rejected by _check_values.
+        chosen = cls
+        values = kwargs.get("values", args[1] if len(args) > 1 else None)
+        if isinstance(values, (list, tuple)):
+            chosen = _NumberOneOfVar if _values_type(values) in ("int", "real") else _StrOneOfVar
+        variable = super().__new__(chosen)
+        # Python calls __init__ only if the class is cls or a subclass. It is not when
+        # dataclasses.replace changes the values of a string OneOfVar to numbers, or back.
+        if not isinstance(variable, cls):
+            variable.__init__(*args, **kwargs)
+        return variable
+
+    def __repr__(self):
+        return (f"OneOfVar(name={self.name!r}, default={self.default!r}, label={self.label!r}, "
+                f"values={self.values!r})")
+
+    @property
+    def type(self):
+        """Return "str", "int" or "real", the type of the values."""
+        return self._type
+
+    def _describe(self):
+        return f"OneOfVar {self.name!r}"
 
     def _sort(self):
-        return z3.StringSort()
+        return _SORTS[self.type]()
 
     def _check_kind(self):
-        object.__setattr__(self, "values", _check_values(self, self.values))
-        # Has finds an element between "%" separators
-        bad = sorted(value for value in self.values if not value or "%" in value)
-        if bad:
-            raise SpecError(
-                f"{self._describe()} has values that are empty or contain '%': {bad}."
-            )
+        values, value_type = _check_values(self, self.values)
+        object.__setattr__(self, "values", values)
+        object.__setattr__(self, "_type", value_type)
+
+    def _value_problem(self, value):
+        return _member_problem(self, value)
+
+    def _declared(self, value):
+        return _value_of(self, _exact(value))
+
+
+class _StrOneOfVar(OneOfVar, z3.SeqRef):
+    """A OneOfVar whose values are strings."""
+
+
+class _NumberOneOfVar(OneOfVar, z3.ArithRef):
+    """A OneOfVar whose values are integers or real numbers."""
+
+
+@dataclass(eq=False)
+class SomeOfVar(_Constant, Var, z3.ArrayRef):
+    """A variable that takes any subset of a fixed list of strings, integers or real numbers.
+
+    It is a z3 set constant of the type of its values, and its value is a frozenset. With a
+    separator, its value can also be written as text: the text of its elements, str(value),
+    joined by the separator, e.g., "16, 1" for {1, 16} with separator ", ".
+    """
+
+    values: tuple
+    separator: str | None = field(default=None, kw_only=True)
+
+    @property
+    def type(self):
+        """Return "str", "int" or "real", the type of the values."""
+        return self._type
+
+    def _sort(self):
+        return z3.SetSort(_SORTS[self.type]())
+
+    def _check_kind(self):
+        values, value_type = _check_values(self, self.values)
+        object.__setattr__(self, "values", values)
+        object.__setattr__(self, "_type", value_type)
+        if self.separator is not None:
+            if not isinstance(self.separator, str) or not self.separator:
+                raise TypeError(f"The separator of {self._describe()} must be a non-empty string.")
+            bad = sorted(str(v) for v in self.values if not str(v) or self.separator in str(v))
+            if bad:
+                raise SpecError(f"{self._describe()} has values whose text is empty or contains "
+                                f"its separator {self.separator!r}: {bad}.")
         object.__setattr__(self, "default", _as_frozenset(self.default))
 
     def _value_problem(self, value):
         if not isinstance(value, frozenset):
             return f"{value!r} is not a frozenset"
-        unknown = sorted(element for element in value if element not in self.values)
-        if unknown:
-            return f"{unknown} are not among its values"
-        return None
+        problems = sorted(filter(None, (_member_problem(self, e) for e in value)))
+        return problems[0] if problems else None
+
+    def _declared(self, value):
+        return frozenset(_value_of(self, _exact(e)) for e in value)
+
+    def _parse(self, text):
+        """Return the values that a text names, and the parts of the text that name no value.
+
+        The text is the elements joined by the separator. Each part is the text of a value,
+        str(value), exactly: for an integer value 4, "4" names it, and " 4" or "4.0" do not.
+        """
+        by_text = {str(v): v for v in self.values}
+        values, unknown = set(), []
+        for part in text.split(self.separator):
+            if part in by_text:
+                values.add(by_text[part])
+            elif part:
+                unknown.append(part)
+        return frozenset(values), unknown
 
 
 #: The types of a NumericVar.
@@ -350,30 +473,26 @@ def _check_expression(variable, where):
 def Has(variable, value):
     """Return the formula that holds when the value is in the subset that a SomeOfVar takes.
 
-    The subset is written as its elements joined by "%". The formula is z3's
-    Contains(Concat("%", variable, "%"), "%value%"), i.e., the value is one of the elements.
+    The formula is z3's set membership IsMember(value, variable).
 
     Parameters
     ----------
-    variable : z3 string expression
+    variable : z3 set expression
         The SomeOfVar, which is its own z3 constant.
-    value : str
-        One of the values of the SomeOfVar. It is not empty and contains no "%".
+    value : str, int or float
+        One of the values of the SomeOfVar.
     """
     _check_expression(variable, "Has")
-    if not isinstance(value, str):
-        raise TypeError(f"Has({variable}, ...) needs a string value, not {value!r}.")
-    if not value or "%" in value:
-        raise SpecError(f"Has({variable}, {value!r}): a value must not be empty or contain '%'.")
-    separator = z3.StringVal("%")
-    return z3.Contains(z3.Concat(separator, variable, separator), z3.StringVal(f"%{value}%"))
-
-
-def _literal_problem(sort, value):
-    """Return why value cannot be compared with a constant of the sort, or None if it can."""
-    if sort == z3.StringSort():
-        return None if isinstance(value, str) else f"{value!r} is not a string"
-    return _number_problem("int" if sort == z3.IntSort() else "real", value)
+    sort = variable.sort()
+    is_set = isinstance(sort, z3.ArraySortRef) and sort.range() == z3.BoolSort()
+    value_type = _type_of(sort.domain()) if is_set else None
+    if value_type is None:
+        raise TypeError(f"Has needs a set of strings, integers or reals, such as a SomeOfVar, "
+                        f"not {variable}.")
+    problem = _type_problem(value_type, value)
+    if problem:
+        raise TypeError(f"Has({variable}, ...) has an invalid value: {problem}.")
+    return z3.IsMember(_LITERALS[value_type](value), variable)
 
 
 def In(variable, values):
@@ -392,10 +511,11 @@ def In(variable, values):
     if isinstance(values, str):
         raise TypeError(f"In({variable}, ...) needs a list of values, not a string.")
     values = tuple(values)
-    if variable.sort() not in (z3.StringSort(), z3.IntSort(), z3.RealSort()):
+    value_type = _type_of(variable.sort())
+    if value_type is None:
         raise TypeError(f"In needs a string, integer or real expression, not {variable}.")
     for value in values:
-        problem = _literal_problem(variable.sort(), value)
+        problem = _type_problem(value_type, value)
         if problem:
             raise TypeError(f"In({variable}, ...) has an invalid value: {problem}.")
     if not values:
@@ -404,26 +524,13 @@ def In(variable, values):
 
 
 def _has_parts(expr):
-    """Return (constant, value) if expr is a formula that Has builds, or None if it is not."""
-    if not (z3.is_app(expr) and expr.decl().kind() == z3.Z3_OP_SEQ_CONTAINS):
+    """Return (constant, literal) if expr is a formula that Has builds, i.e., a set constant
+    tested for a literal (see _literal), or None if it is not."""
+    if not z3.is_select(expr) or expr.num_args() != 2:
         return None
-    pattern = expr.arg(1)
-    if not z3.is_string_value(pattern):
-        return None
-    text = pattern.as_string()
-    value = text[1:-1]
-    if len(text) < 3 or text[0] != "%" or text[-1] != "%" or "%" in value:
-        return None
-    # z3 nests the concatenation as Concat("%", Concat(constant, "%"))
-    joined = expr.arg(0)
-    if not (z3.is_app(joined) and joined.num_args() == 2):
-        return None
-    if not (z3.is_app(joined.arg(1)) and joined.arg(1).num_args() == 2):
-        return None
-    constant = joined.arg(1).arg(0)
-    if not (_is_variable_constant(constant) and constant.sort() == z3.StringSort()):
-        return None
-    return (constant, value) if expr.eq(Has(constant, value)) else None
+    constant, literal = expr.arg(0), _literal(expr.arg(1))
+    return (constant, literal) if _is_variable_constant(constant) and literal is not None \
+        else None
 
 
 def _check_formula(value, where):
@@ -439,8 +546,7 @@ def _formula_parts(formula):
      - the uninterpreted constants, i.e., the variables.
      - the applications of functions that the formula declares itself.
      - the parents of each constant, i.e., the terms that have the constant as an argument, as
-       a mapping from the constant's id to a list of terms. A term that Has builds counts as
-       the parent of its constant, and the walk does not enter it.
+       a mapping from the constant's id to a list of terms.
     """
     constants, functions, parents, seen, todo = [], [], {}, set(), [formula]
     while todo:
@@ -448,13 +554,9 @@ def _formula_parts(formula):
         if expr.get_id() in seen:
             continue
         seen.add(expr.get_id())
-        has = _has_parts(expr)
-        if has:
-            children = [has[0]]
-        else:
-            children = expr.children()
-            if z3.is_app(expr) and expr.decl().kind() == z3.Z3_OP_UNINTERPRETED:
-                (constants if expr.num_args() == 0 else functions).append(expr)
+        children = expr.children()
+        if z3.is_app(expr) and expr.decl().kind() == z3.Z3_OP_UNINTERPRETED:
+            (constants if expr.num_args() == 0 else functions).append(expr)
         for child in children:
             if _is_variable_constant(child):
                 parents.setdefault(child.get_id(), []).append(expr)
@@ -491,25 +593,53 @@ def formula_variables(formula):
 def _subset_is(variable, elements):
     """Return the formula that the subset of a SomeOfVar is exactly the elements.
 
-    The elements are in the subset and the other values are not. An element that is not a
-    value makes the formula false.
+    The elements, all values of the variable, are in the subset and the other values are not.
     """
-    if not set(elements) <= set(variable.values):
-        return z3.BoolVal(False)
     return z3.And([Has(variable, value) if value in elements else z3.Not(Has(variable, value))
                    for value in variable.values])
 
 
-def _compared_literal(atom, constant):
-    """Return the literal of atom if it is constant == literal or constant != literal, else None.
+def _sort_name(sort):
+    """Return the name of a z3 sort for messages, e.g., String, Int or Set(String)."""
+    if isinstance(sort, z3.ArraySortRef):
+        return f"Set({sort.domain().name()})"
+    return sort.name()
 
-    The two sides may come in either order.
-    """
+
+def _compared_literal(atom, constant):
+    """Return what the literal stands for (see _literal) if atom is constant == literal or
+    constant != literal, in either order, else None."""
     if atom.decl().kind() not in (z3.Z3_OP_EQ, z3.Z3_OP_DISTINCT) or atom.num_args() != 2:
         return None
     left, right = atom.arg(0), atom.arg(1)
-    other = right if left.eq(constant) else left
-    return other.as_string() if z3.is_string_value(other) else None
+    return _literal(right if left.eq(constant) else left)
+
+
+def _literal(expr):
+    """Return what a z3 literal stands for: a str for a string, a Fraction for a number, or None
+    if expr is not a literal."""
+    if z3.is_string_value(expr):
+        return expr.as_string()
+    if z3.is_int_value(expr):
+        return Fraction(expr.as_long())
+    if z3.is_rational_value(expr):
+        return expr.as_fraction()
+    return None
+
+
+def _exact(value):
+    """Return what a value stands for as a z3 literal (see _literal): a str as it is, a number
+    as a Fraction. z3 reads a float from its shortest decimal text, so 0.1 is exactly 1/10."""
+    return value if isinstance(value, str) else Fraction(str(value))
+
+
+def _value_of(variable, literal):
+    """Return the value of a OneOfVar or SomeOfVar, as declared, that a literal stands for (see
+    _literal and _exact), or None if it stands for none of its values."""
+    for value in variable.values:
+        if _exact(value) == literal:
+            return value
+    return None
 
 
 # Constraints and tables
@@ -711,8 +841,8 @@ def path_condition(pipeline, stage_name):
 def variables_before(pipeline, stage_name):
     """Return the variables of the stages before a stage, in the flattened order.
 
-    The session uses these to revert to a stage, and to decide what a query about a variable
-    of the stage assumes.
+    These are for the session: to revert to a stage, and to decide what a query about a
+    variable of the stage assumes.
 
     Parameters
     ----------
@@ -810,12 +940,10 @@ class Spec:
                 formula = In(variable, variable.values)
                 result.append(Assertion("domain", variable.name, formula))
             elif isinstance(variable, SomeOfVar):
-                # The empty text, or values separated by "%"
-                value = z3.Union([z3.Re(v) for v in variable.values])
-                more = z3.Star(z3.Concat(z3.Re("%"), value))
-                joined = z3.Union(z3.Re(""), z3.Concat(value, more))
-                formula = z3.InRe(variable, joined)
-                result.append(Assertion("domain", variable.name, formula))
+                values = z3.EmptySet(_SORTS[variable.type]())
+                for value in variable.values:
+                    values = z3.SetAdd(values, _LITERALS[variable.type](value))
+                result.append(Assertion("domain", variable.name, z3.IsSubset(variable, values)))
         for variable in self.variables:
             if isinstance(variable, NumericVar):
                 bounds = []
@@ -837,11 +965,13 @@ class Spec:
         return tuple(result)
 
     def normalize(self, formula):
-        """Return the formula with each equality of a SomeOfVar and a joined literal as sets.
+        """Return the formula with each comparison of a SomeOfVar's text with a literal written
+        as Has tests on its set.
 
-        s == "b%a" becomes the And of Has(s, "a"), Has(s, "b") and Not(Has(s, v)) for the other
-        values v, and s != "b%a" becomes its negation. A literal with an element that is not a
-        value gives False. Everything else is unchanged.
+        For a SomeOfVar s with separator "%", z3.String("s") == "b%a" becomes the And of
+        Has(s, "a"), Has(s, "b") and Not(Has(s, v)) for the other values v, and != becomes its
+        negation. A literal that names something other than a value gives False. Everything
+        else is unchanged.
 
         Parameters
         ----------
@@ -852,12 +982,14 @@ class Spec:
         replacements = []
         for constant in constants:
             variable = self._by_name.get(constant.decl().name())
-            if not isinstance(variable, SomeOfVar):
+            if not (isinstance(variable, SomeOfVar) and variable.separator is not None
+                    and constant.sort() == z3.StringSort()):
                 continue
             for atom in parents.get(constant.get_id(), []):
                 literal = _compared_literal(atom, constant)
-                if literal is not None:
-                    equal = _subset_is(variable, {e for e in literal.split("%") if e})
+                if isinstance(literal, str):
+                    values, unknown = variable._parse(literal)
+                    equal = z3.BoolVal(False) if unknown else _subset_is(variable, values)
                     is_equality = atom.decl().kind() == z3.Z3_OP_EQ
                     replacements.append((atom, equal if is_equality else z3.Not(equal)))
         return z3.substitute(formula, *replacements) if replacements else formula
@@ -901,11 +1033,11 @@ class Spec:
 
         The checks are:
          - each constant is a declared variable, not an ExternalVar.
-         - each constant has the sort of its variable's kind.
-         - a SomeOfVar's constant appears only in Has or in an equality with a literal, and
-           Has applies only to a SomeOfVar.
-         - a literal that a OneOfVar or SomeOfVar is compared with, or that Has tests, consists
-           of the variable's values.
+         - each constant has the sort of its variable's kind. A SomeOfVar with a separator may
+           also appear as a string constant, i.e., its text.
+         - a SomeOfVar's set appears only in Has, and its text only in an equality with a literal.
+         - a literal that a OneOfVar is compared with, that Has tests, or that a SomeOfVar's text
+           is compared with, consists of the variable's values.
          - the formula declares no functions of its own.
         """
         constants, functions, parents = _formula_parts(formula)
@@ -920,40 +1052,43 @@ class Spec:
                     f"{where} uses {variable._describe()}{atom}; an ExternalVar cannot appear "
                     f"in a formula."
                 )
-            expected = variable.sort().name()
-            if const.sort().name() != expected:
+            text = isinstance(variable, SomeOfVar) and const.sort() == z3.StringSort()
+            if const.sort() != variable.sort() and not (text and variable.separator):
+                hint = (" or, as its text, a String constant, if it declares a separator"
+                        if isinstance(variable, SomeOfVar) else "")
                 raise SpecError(
-                    f"{where} uses {variable._describe()} as a {const.sort().name()} constant; "
-                    f"expected a {expected} constant."
+                    f"{where} uses {variable._describe()} as a {_sort_name(const.sort())} "
+                    f"constant; expected a {_sort_name(variable.sort())} constant{hint}."
                 )
             for parent in uses:
-                has = _has_parts(parent)
                 literal = _compared_literal(parent, const)
-                if isinstance(variable, SomeOfVar):
-                    if has is None and literal is None:
+                if text:
+                    if not isinstance(literal, str):
+                        raise SpecError(
+                            f"{where} uses the text of {variable._describe()} in {parent}; the "
+                            f"text can appear only in an equality with a literal, such as "
+                            f"{name} == \"a{variable.separator}b\"."
+                        )
+                    unknown = variable._parse(literal)[1]
+                elif isinstance(variable, SomeOfVar):
+                    has = _has_parts(parent)
+                    if has is None:
                         raise SpecError(
                             f"{where} uses {variable._describe()} in {parent}; a SomeOfVar can "
-                            f"appear only in Has({name}, value) or in an equality with a "
-                            f"literal, such as {name} == \"a%b\"."
+                            f"appear only in Has({name}, value)."
                         )
-                    elements = {has[1]} if has else {e for e in literal.split("%") if e}
-                    unknown = sorted(elements - set(variable.values))
-                    if unknown:
-                        raise SpecError(
-                            f"{where} uses {unknown} in {parent}, which are not values of "
-                            f"{variable._describe()}."
-                        )
-                elif has:
-                    raise SpecError(
-                        f"{where} applies Has to {variable._describe()}; Has applies only to a "
-                        f"SomeOfVar."
-                    )
-                elif isinstance(variable, OneOfVar) and literal is not None:
-                    if literal not in variable.values:
-                        raise SpecError(
-                            f"{where} compares {variable._describe()} with {literal!r} in "
-                            f"{parent}, which is not one of its values."
-                        )
+                    unknown = [] if _value_of(variable, has[1]) is not None else [has[1]]
+                elif isinstance(variable, OneOfVar):
+                    unknown = [] if literal is None or _value_of(variable, literal) is not None \
+                        else [literal]
+                else:
+                    unknown = []
+                if unknown:
+                    shown = ", ".join(repr(u) if isinstance(u, str) else str(u) for u in unknown)
+                    verb = "is not one of its values" if len(unknown) == 1 else \
+                        "are not among its values"
+                    raise SpecError(f"{where} uses {variable._describe()} in {parent}; {shown} "
+                                    f"{verb}.")
         for function in functions:
             raise SpecError(
                 f"{where} applies the function {function.decl().name()!r}, which the formula "

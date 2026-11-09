@@ -86,7 +86,7 @@ def declarations(constraints):
             values = set(var.options if var.has_options() else ()) | literals.get(name, set())
             if isinstance(var, ConfigVarStrMS):
                 elements = {e for value in values for e in value.split("%") if e}
-                variables.append(SomeOfVar(name, sorted(elements)))
+                variables.append(SomeOfVar(name, sorted(elements), separator="%"))
             else:
                 variables.append(OneOfVar(name, sorted(values)))
     return variables
