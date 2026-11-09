@@ -11,7 +11,7 @@ import pytest
 
 import ProConPy.kernel
 
-KERNEL_MODULES = ["spec", "theory", "engine", "session", "views"]
+KERNEL_MODULES = ["spec", "_encoding", "engine", "session", "views"]
 
 
 @pytest.mark.parametrize("name", KERNEL_MODULES)

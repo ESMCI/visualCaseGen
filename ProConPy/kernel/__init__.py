@@ -10,7 +10,7 @@ The kernel consists of:
 Modules, in dependency order:
 
     spec      declarations: variables, constraints, tables, stage grammar
-    theory    translates a spec into the encoding that the engine solves
+    _encoding the theory rewritten for the solver (private, used by the engine)
     engine    queries on (Phi, sigma)
     session   sigma, the transitions, the walk over the stage grammar, startup checks
     views     views of a session for the widgets and external clients
