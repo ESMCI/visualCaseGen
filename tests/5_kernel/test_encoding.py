@@ -366,6 +366,29 @@ def test_literals():
 
 # Equivalence of the theory and its encoding
 
+def test_rewrite_of_a_formula_outside_the_theory(xyz):
+    """A formula that is not an assertion, e.g., a guard, is rewritten by the same rules. An atom
+    kept as written comes with the linking clauses of its variables, which the encoding may not
+    have yet."""
+    x, y, z = xyz
+    encoding = encode(flat(xyz, z == "p"), z3.Context(), max_tuples=3)
+    assert encoding.links == {}
+    formula, links, kept = encoding.rewrite(And(x != "a", z3.PrefixOf("a", x)))
+    assert links == {} and kept == () and formula.ctx == encoding.ctx
+    for value in x.values:
+        expected = value == "ab"
+        assert holds(encoding, formula, {"x": value}) == expected
+    formula, links, kept = encoding.rewrite(z3.Contains(x, y))
+    assert set(links) == {"x", "y"}
+    assert [(k.kind, k.reason) for k in kept] == [("formula", "more than 3 cases")]
+    # With the linking clauses, the kept atom means what it says
+    solver = z3.Solver(ctx=encoding.ctx)
+    solver.add(list(encoding.definitions) + list(links.values()))
+    for a, b in itertools.product(x.values, y.values):
+        literals = assumptions(encoding, {"x": a, "y": b})
+        assert (solver.check(literals + [formula]) == z3.sat) == (b in a)
+
+
 STRINGS = ("a", "ab", "b", "ba", "1", "12")
 NUMBERS = ("0", "1", "7", "12", "x")
 SUBSET = ("u", "v", "t")

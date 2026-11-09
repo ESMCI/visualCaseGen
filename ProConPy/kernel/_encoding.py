@@ -96,6 +96,8 @@ class Encoding:
      - kept: the atoms kept as written.
      - prefix: the start of the indicators' names, e.g., "!". No variable's name starts with
        it, so a constant named with it never clashes with a variable.
+     - links: the linking clauses among the definitions, by the name of their variable.
+     - max_tuples: the largest number of cases into which rule 3 splits an atom.
     """
 
     spec: object
@@ -106,6 +108,31 @@ class Encoding:
     assertions: tuple
     kept: tuple
     prefix: str
+    links: MappingProxyType
+    max_tuples: int
+
+    def rewrite(self, formula):
+        """Return a formula of the spec rewritten by the rules above, with what it needs.
+
+        This is how a formula that is not part of the theory, such as a guard, is solved
+        together with the encoding. The result consists of:
+         - the rewritten formula, in the encoding's context.
+         - the linking clauses of the variables of its atoms kept as written, by name. Some of
+           them may be in the encoding already (see links).
+         - the atoms kept as written, with kind "formula" and the formula as name.
+
+        Parameters
+        ----------
+        formula : z3 Boolean expression
+            A normalized formula over the spec's variables (see Spec.normalize).
+        """
+        encoder = _Encoder(self.spec, self.ctx, self.max_tuples)
+        encoder.constants, encoder.indicators = self.constants, self.indicators
+        encoder.prefix = self.prefix
+        rewritten = encoder._rewrite(formula)
+        kept = tuple(KeptAtom(atom, "formula", str(formula), encoder.reasons[atom.get_id()])
+                     for atom in _atoms(formula) if atom.get_id() in encoder.reasons)
+        return rewritten, MappingProxyType(encoder.links), kept
 
     def literals(self, name, value):
         """Return the formulas, in the encoding's context, that say a variable takes a value.
@@ -255,7 +282,7 @@ class _Encoder:
         return Encoding(self.spec, self.ctx, MappingProxyType(self.constants),
                         MappingProxyType(self.indicators),
                         tuple(self.definitions + list(self.links.values())), tuple(encoded), kept,
-                        self.prefix)
+                        self.prefix, MappingProxyType(self.links), self.max_tuples)
 
     def _declare(self):
         """Make the constants, the indicators, and the condition that at most one indicator of
