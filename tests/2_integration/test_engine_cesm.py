@@ -15,10 +15,8 @@ def test_engine_on_relational_constraints(relational_constraints):
     engine = Engine(spec)
     built = time.perf_counter() - start
     assert engine.consistent({}) is True
-    # The product of the grid dimensions is nonlinear integer arithmetic
-    messages = {c.name: c.message for c in relational_constraints}
-    assert {messages[name] for _, name in engine.undecided} == {
-        "MOM6 grid dimensions too small."}
+    # One constraint, "MOM6 grid dimensions too small.", is nonlinear (a product of the grid
+    # dimensions); the solver still decides every option
     names = [v.name for v in variables if not isinstance(v, NumericVar)]
     start = time.perf_counter()
     rows = engine.rows({}, names)

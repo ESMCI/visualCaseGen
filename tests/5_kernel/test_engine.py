@@ -11,7 +11,7 @@ from z3 import And, Implies
 
 from ProConPy.kernel.engine import Engine, Explanation
 from ProConPy.kernel.spec import (
-    BoolVar, Constraint, Has, NumericVar, OneOfVar, SomeOfVar, Spec, Stage, Table,
+    BoolVar, Constraint, ExternalVar, Has, NumericVar, OneOfVar, SomeOfVar, Spec, Stage, Table,
 )
 
 from test_encoding import model_assignment, random_assignment, random_spec, theory_check
@@ -148,29 +148,48 @@ def test_explain_names_tables_and_domains():
     assert explanation.variables == {"b"}
 
 
-def test_undecided_checks(caplog):
+@pytest.mark.parametrize("square", [lambda n: n * n, lambda n: n ** 2], ids=["n*n", "n**2"])
+def test_undecided_checks(caplog, square):
     """A nonlinear constraint that the solver cannot decide in time. No undecided option is
-    shown as valid, nothing is implied, and the log names the constraint."""
+    shown as valid, nothing is implied, and each query logs one warning that lists them."""
     x = OneOfVar("x", ("a", "b"))
     n, m = NumericVar("n", "int"), NumericVar("m", "int")
     # No integers with m > 0 and n^2 = 2 m^2; the solver cannot show it within the limit
-    hard = Constraint("square root", Implies(x == "b", And(m > 0, n * n == 2 * m * m)), "")
+    hard = Constraint("square root", Implies(x == "b", And(m > 0, square(n) == 2 * square(m))),
+                      "")
     engine = Engine(flat([x, n, m], [hard]), timeout_ms=200)
-    assert engine.undecided == {("constraint", "square root")}
     with caplog.at_level(logging.WARNING, logger="ProConPy.kernel.engine"):
         assert engine.valid({}, "x", "b") is None
-    assert "constraint 'square root'" in caplog.text
+        assert engine.rows({}, ["x"]) == {"x": {"a": True, "b": None}}
+    assert [r.getMessage().split(":")[0] for r in caplog.records] == ["valid", "rows"]
+    assert "did not decide 1 check(s): x='b' (" in caplog.records[0].getMessage()
     assert engine.valid({}, "x", "a") is True
-    assert engine.rows({}, ["x"]) == {"x": {"a": True, "b": None}}
     assert engine.implied({}, ["x"]) == {}
     assert engine.consistent({"x": "b"}) is None
     assert engine.explain({}, "x", "b") is None
 
 
-def test_linear_constraints_are_decided():
+def test_linear_constraints_are_decided(caplog):
     x, n = OneOfVar("x", ("a", "b")), NumericVar("n", "int")
     engine = Engine(flat([x, n], [Constraint("c", Implies(x == "b", 2 * n + 1 == 7), "")]))
-    assert engine.undecided == frozenset()
+    with caplog.at_level(logging.WARNING, logger="ProConPy.kernel.engine"):
+        assert engine.rows({"n": 3}, ["x"]) == {"x": {"a": True, "b": True}}
+        assert engine.rows({"n": 2}, ["x"]) == {"x": {"a": True, "b": False}}
+    assert caplog.records == []
+
+
+def test_external_variables_are_left_out():
+    x, path = OneOfVar("x", ("a", "b")), ExternalVar("path")
+    spec = flat([x, path], [Constraint("c", x == "a", "")])
+    engine = Engine(spec)
+    sigma = {"path": "/tmp/case"}
+    assert engine.valid(sigma, "x", "b") is False
+    assert engine.rows(sigma, ["x"]) == {"x": {"a": True, "b": False}}
+    assert engine.consistent(sigma) is True
+    assert engine.explain(sigma, "x", "b").variables == frozenset()
+    # Only the variables with options have rows; a NumericVar or ExternalVar has none
+    with pytest.raises(ValueError, match="no list of options"):
+        engine.implied(sigma, ["path"])
 
 
 def test_kept_atoms_warn_at_construction():
@@ -186,16 +205,18 @@ def test_kept_atoms_warn_at_construction():
 
 
 def test_engines_are_independent(physics_spec):
-    first, second = Engine(physics_spec), Engine(physics_spec, ctx=z3.Context())
+    first, second = Engine(physics_spec), Engine(physics_spec)
     assert first.ctx is not second.ctx
     assert first.valid({"coupling": "strong"}, "physics", "simple") is False
     assert second.valid({}, "physics", "simple") is True
     assert first.consistent({}) and second.consistent({})
 
 
+@pytest.mark.slow
 def test_rows_and_explanations_agree_on_random_specs():
     """The solver for explanations has the same theory, so it explains exactly the options that
-    rows shows as invalid."""
+    rows shows as invalid. It takes one to three minutes and 3 GB of memory or more, so it
+    runs only with --all."""
     rng = random.Random(20261108)
     invalid = valid = undecided = 0
     specs = 0

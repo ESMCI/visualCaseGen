@@ -29,8 +29,10 @@ or invalid:
  - valid, consistent and the entries of rows are None instead of True or False.
  - a variable is implied only if every other value is invalid.
  - explain returns None.
-Each such answer is logged as a warning that names the assertions that may cause it, i.e.,
-those with nonlinear arithmetic or strings.
+A query with such answers logs one warning that lists them, with the reason z3 gives.
+
+The assignment may include ExternalVars, e.g., a path. The solver does not see them, so they
+are left out of every check.
 """
 
 import logging
@@ -40,11 +42,11 @@ from dataclasses import dataclass
 import z3
 
 from ._encoding import MAX_TUPLES, encode
-from .spec import BoolVar, OneOfVar, SomeOfVar
+from .spec import BoolVar, ExternalVar, OneOfVar, SomeOfVar
 
-_NONLINEAR = frozenset({z3.Z3_OP_DIV, z3.Z3_OP_IDIV, z3.Z3_OP_MOD, z3.Z3_OP_REM,
-                        z3.Z3_OP_POWER})
-_STRING_SORTS = frozenset({z3.Z3_SEQ_SORT, z3.Z3_RE_SORT, z3.Z3_CHAR_SORT})
+#: The default time limit of each check, in milliseconds. A check usually takes about 1 ms;
+#: the limit only stops a check that z3 cannot finish, e.g., on nonlinear arithmetic.
+TIMEOUT_MS = 1_000
 
 
 @dataclass(frozen=True)
@@ -61,30 +63,27 @@ class Explanation:
 class Engine:
     """Answers queries on the theory of a spec, in its own z3 context."""
 
-    def __init__(self, spec, ctx=None, max_tuples=MAX_TUPLES, timeout_ms=None):
-        """Encode the spec's theory and add it to a solver.
+    def __init__(self, spec, max_tuples=MAX_TUPLES, timeout_ms=TIMEOUT_MS):
+        """Encode the spec's theory, in a new z3 context, and add it to a solver.
 
         Parameters
         ----------
         spec : Spec
             The spec.
-        ctx : z3.Context, optional
-            The context of the engine. A new one by default.
         max_tuples : int
             Passed to the encoding: the largest number of cases into which it splits an atom.
             An atom with more cases is kept as written.
-        timeout_ms : int, optional
-            The time limit of each check. A check that reaches it is undecided.
+        timeout_ms : int or None
+            The time limit of each check. A check that reaches it is undecided. None sets no
+            limit.
         """
         self.spec = spec
-        self.encoding = encode(spec, ctx if ctx is not None else z3.Context(), max_tuples)
+        self.encoding = encode(spec, z3.Context(), max_tuples)
         self.ctx = self.encoding.ctx
         self.timeout_ms = timeout_ms
         self.solver = self._solver()
         self.solver.add([a.formula for a in self.encoding.assertions])
         self.explainer = None
-        self.undecided = frozenset((a.kind, a.name) for a in self.encoding.assertions
-                                   if _may_be_undecided(a.formula))
         if self.encoding.kept:
             names = sorted({f"{k.kind} {k.name!r}" for k in self.encoding.kept})
             warnings.warn(f"The encoding keeps {len(self.encoding.kept)} atoms as written, in "
@@ -107,8 +106,12 @@ class Engine:
         value : str, frozenset, int, float or bool
             A value as in the spec. For a SomeOfVar, the whole subset.
         """
+        undecided = {}
         literals = self._assumptions(sigma, exclude=name)
-        return self._check(literals + list(self.encoding.literals(name, value)))
+        answer = self._check(literals + list(self.encoding.literals(name, value)), undecided,
+                             f"{name}={value!r}")
+        _warn("valid", undecided)
+        return answer
 
     def rows(self, sigma, names):
         """Return, for each variable, which of its options are valid.
@@ -125,11 +128,10 @@ class Engine:
         names : sequence of str
             Variables of kind OneOfVar, SomeOfVar or BoolVar.
         """
-        result = {}
-        for name in names:
-            literals = self._assumptions(sigma, exclude=name)
-            result[name] = {option: self._check(literals + [literal])
-                            for option, literal in self._options(name)}
+        undecided = {}
+        result = {name: self._row(self._assumptions(sigma, exclude=name), name, undecided)
+                  for name in names}
+        _warn("rows", undecided)
         return result
 
     def implied(self, sigma, names):
@@ -137,7 +139,8 @@ class Engine:
 
         A variable is implied only if every other value is invalid. For a SomeOfVar, the
         implied value is the subset, when each of its values is either forced into it or
-        excluded from it. NumericVars are not reported.
+        excluded from it. As for rows, the variables are of kind OneOfVar, SomeOfVar or
+        BoolVar.
 
         Parameters
         ----------
@@ -146,17 +149,20 @@ class Engine:
         names : sequence of str
             Variables of kind OneOfVar, SomeOfVar or BoolVar.
         """
-        implied = {}
-        for name, row in self.rows(sigma, names).items():
+        implied, undecided = {}, {}
+        for name in names:
+            literals = self._assumptions(sigma, exclude=name)
+            row = self._row(literals, name, undecided)
             if isinstance(self.spec.variable(name), SomeOfVar):
-                literals = self._assumptions(sigma, exclude=name)
-                can_be_out = {v: self._check(literals + [z3.Not(literal)])
+                can_be_out = {v: self._check(literals + [z3.Not(literal)], undecided,
+                                             f"{name} without {v!r}")
                               for v, literal in self._options(name)}
                 if all(row[v] is not None and can_be_out[v] is not None
                        and row[v] != can_be_out[v] for v in row):
                     implied[name] = frozenset(v for v in row if row[v])
             elif None not in row.values() and list(row.values()).count(True) == 1:
                 implied[name] = next(option for option, valid in row.items() if valid)
+        _warn("implied", undecided)
         return implied
 
     def consistent(self, sigma):
@@ -168,7 +174,10 @@ class Engine:
         sigma : mapping of str to value
             The (partial) assignment, with values as in the spec.
         """
-        return self._check(self._assumptions(sigma))
+        undecided = {}
+        answer = self._check(self._assumptions(sigma), undecided, "the assignment")
+        _warn("consistent", undecided)
+        return answer
 
     def explain(self, sigma, name, value):
         """Return why the variable cannot take the value, or None if it can or if the solver
@@ -191,12 +200,16 @@ class Engine:
             self._build_explainer()
         owner, literals = {}, []
         for other, other_value in sigma.items():
-            if other != name:
+            if other != name and not isinstance(self.spec.variable(other), ExternalVar):
                 for literal in self.encoding.literals(other, other_value):
                     owner[literal.get_id()] = other
                     literals.append(literal)
         literals += self.encoding.literals(name, value)
-        if self._check(self.trackers + literals, self.explainer) is not False:
+        undecided = {}
+        answer = self._check(self.trackers + literals, undecided, f"{name}={value!r}",
+                             self.explainer)
+        _warn("explain", undecided)
+        if answer is not False:
             return None
         core = self.explainer.unsat_core()
         return Explanation(
@@ -219,26 +232,35 @@ class Engine:
         Boolean."""
         self.explainer = self._solver()
         self.trackers, self.named = [], {}
-        for assertion in self.encoding.assertions:
+        # An assertion that is true, e.g., the domain clause of a SomeOfVar, excludes nothing
+        for assertion in (a for a in self.encoding.assertions if not z3.is_true(a.formula)):
             tracker = z3.FreshBool("track", self.ctx)
             self.explainer.add(z3.Implies(tracker, assertion.formula))
             self.trackers.append(tracker)
             self.named[tracker.get_id()] = (assertion.kind, assertion.name)
 
     def _assumptions(self, sigma, exclude=None):
-        """Return the literals of the assignment, without those of the excluded variable."""
-        return [literal for name, value in sigma.items() if name != exclude
+        """Return the literals of the assignment, without those of the excluded variable and of
+        ExternalVars."""
+        return [literal for name, value in sigma.items()
+                if name != exclude and not isinstance(self.spec.variable(name), ExternalVar)
                 for literal in self.encoding.literals(name, value)]
 
-    def _check(self, literals, solver=None):
-        """Return True (sat), False (unsat) or None (unknown) for the theory and the literals."""
+    def _row(self, literals, name, undecided):
+        """Return whether each option of a variable is valid, given the literals of the rest of
+        the assignment."""
+        return {option: self._check(literals + [literal], undecided, f"{name}={option!r}")
+                for option, literal in self._options(name)}
+
+    def _check(self, literals, undecided, label, solver=None):
+        """Return True (sat), False (unsat) or None (unknown) for the theory and the literals.
+
+        For unknown, add the label of the check and z3's reason to undecided.
+        """
         solver = solver if solver is not None else self.solver
         result = solver.check(*literals)
         if result == z3.unknown:
-            names = ", ".join(f"{k} {n!r}" for k, n in sorted(self.undecided)) or "none"
-            logging.getLogger(__name__).warning(
-                "A check was not decided (%s). Assertions that may cause this: %s.",
-                solver.reason_unknown(), names)
+            undecided[label] = solver.reason_unknown()
             return None
         return result == z3.sat
 
@@ -253,23 +275,10 @@ class Engine:
         raise ValueError(f"{variable._describe()} has no list of options.")
 
 
-def _may_be_undecided(formula):
-    """Return True if the formula has nonlinear arithmetic or strings."""
-    seen, todo = set(), [formula]
-    while todo:
-        term = todo.pop()
-        if term.get_id() in seen:
-            continue
-        seen.add(term.get_id())
-        if term.sort().kind() in _STRING_SORTS:
-            return True
-        if z3.is_app(term):
-            kind = term.decl().kind()
-            # A product of two terms that are not numbers, or a division by one, is nonlinear
-            numerals = [z3.is_int_value(a) or z3.is_rational_value(a) for a in term.children()]
-            if kind == z3.Z3_OP_MUL and numerals.count(False) > 1:
-                return True
-            if kind in _NONLINEAR and not numerals[1]:
-                return True
-        todo.extend(term.children())
-    return False
+
+def _warn(query, undecided):
+    """Log the checks of a query that the solver did not decide, if any, in one warning."""
+    if undecided:
+        checks = "; ".join(f"{label} ({reason})" for label, reason in undecided.items())
+        logging.getLogger(__name__).warning("%s: the solver did not decide %d check(s): %s",
+                                            query, len(undecided), checks)

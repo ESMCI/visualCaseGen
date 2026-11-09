@@ -9,14 +9,15 @@ the user's choices, the values that stage policies set, and the implied values o
 variables of skipped stages. It is derived after every transition (see Settling below).
 
 The user's choices change only through four transitions:
- - assign(x, o): set variable x of the active stage to value o. If o is not valid, an
-   explanation is provided.
+ - assign(x, o): set variable x of the active stage to value o, if the engine shows o as
+   valid. Otherwise assign refuses it: for an invalid o, with an explanation; for an o the
+   engine cannot decide, with a message that says so and no explanation.
  - clear(x): unset variable x of the active stage.
  - revert(stage): unset the variables and confirmations of the stage and of all stages after it.
  - confirm(stage): mark the stage as confirmed.
 To change a variable of an earlier stage, the user reverts to that stage first. Since assign
-accepts only valid values, the theory and the user's choices always remain satisfiable
-together.
+accepts only values the engine shows as valid, the theory and the user's choices always remain
+satisfiable together.
 
 The traversal of the pipeline uses the configuration and works as follows:
  - A When is entered into only if its guard holds, and skipped otherwise.
