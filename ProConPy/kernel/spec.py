@@ -68,8 +68,6 @@ above it.
 
 The policy of a stage is a set of zero or more of these words (see session):
  - require-confirm: the stage stays active until the user confirms it.
- - apply-defaults: when the stage becomes active, its variables get their default values, if
-   those values are valid.
  - skip-if-implied: when each of the stage's remaining variables has exactly one valid value,
    the variables get those values and the stage completes without stopping.
 
@@ -746,7 +744,7 @@ def _names(names, where):
 
 
 #: The words that a stage policy may contain.
-POLICY_WORDS = frozenset({"require-confirm", "apply-defaults", "skip-if-implied"})
+POLICY_WORDS = frozenset({"require-confirm", "skip-if-implied"})
 
 
 @dataclass(frozen=True)

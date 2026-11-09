@@ -174,8 +174,8 @@ def test_constraint_and_table_store_their_fields():
 
 def test_stage_policy():
     assert Stage("S", ["x"], "require-confirm").policy == {"require-confirm"}
-    assert Stage("S", ["x"], ["apply-defaults", "skip-if-implied"]).policy == \
-        {"apply-defaults", "skip-if-implied"}
+    assert Stage("S", ["x"], ["require-confirm", "skip-if-implied"]).policy == \
+        {"require-confirm", "skip-if-implied"}
     assert Stage("S", ()).policy == frozenset()
 
 
@@ -237,6 +237,9 @@ DECLARATION_ERRORS = [
          "table repeated column"),
     case(lambda: Stage("S", ("x",), {"confirm"}), SpecError,
          r"unknown policy words \['confirm'\]", "unknown policy word"),
+    case(lambda: Stage("S", ("x",), {"apply-defaults"}), SpecError,
+         r"unknown policy words \['apply-defaults'\]; expected words from "
+         r"\['require-confirm', 'skip-if-implied'\]", "defaults are not a policy"),
     case(lambda: Stage("S", ("x", "x")), SpecError,
          "Stage 'S' lists these variables more than once", "stage repeated variable"),
     case(lambda: Choice([When(S("x") == "1", [Stage("S", ())])]), SpecError,
@@ -567,7 +570,7 @@ def physics_spec():
                 Stage("Scheme", ["scheme"]),
                 Choice([
                     When(In(scheme, ["rk2", "rk4"]), [
-                        Stage("Substeps", ["substeps"], "apply-defaults"),
+                        Stage("Substeps", ["substeps"], "skip-if-implied"),
                     ]),
                     When(scheme == "implicit", [Stage("Filter", ["filter"])]),
                 ]),
@@ -575,7 +578,7 @@ def physics_spec():
             ]),
         ]),
         When(physics == "complex", [Stage("Coupling", ["coupling"])]),
-        Stage("Output", ["features", "output_path"], {"apply-defaults", "require-confirm"}),
+        Stage("Output", ["features", "output_path"], {"skip-if-implied", "require-confirm"}),
     ]
     constraints = [
         Constraint("linear closure needs no coupling",
@@ -601,8 +604,8 @@ def test_flattened_order_and_policies():
         "Coupling", "Output",
     ]
     policies = {stage.name: stage.policy for stage in order}
-    assert policies["Substeps"] == {"apply-defaults"}
-    assert policies["Output"] == {"apply-defaults", "require-confirm"}
+    assert policies["Substeps"] == {"skip-if-implied"}
+    assert policies["Output"] == {"skip-if-implied", "require-confirm"}
     assert policies["Physics"] == frozenset()
 
 
