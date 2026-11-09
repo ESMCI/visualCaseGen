@@ -86,12 +86,13 @@ Each declaration checks itself when it is created:
 A Spec then checks how the declarations fit together:
  - variable, stage, constraint and table names are unique.
  - every variable that a stage, guard, constraint or table uses is declared.
+ - a formula is quantifier-free, i.e., a constraint, a table guard or the guard of a When,
+   so that it can be decided once its variables have values.
  - in a formula, each variable is a constant of the sort of its kind, and the formula uses
    only z3's own functions.
  - a SomeOfVar's set appears only in Has, and its text, if it has a separator, only in an
    equality with a literal. No formula or table uses an ExternalVar.
  - stages do not share variables.
- - a guard is quantifier-free, so that it can be decided once its variables have values.
  - a guard uses only variables of stages that come, in the flattened order, before every
    stage of the node it guards. The guards of the Whens in a Choice use only variables of
    stages before the Choice.
@@ -192,6 +193,14 @@ class _Constant:
         if getattr(self, "ast", None) is not None:
             z3.AstRef.__del__(self)
 
+    # A variable cannot be changed, so a copy is the variable itself. Without these, z3's own
+    # copy methods would return a bare z3 constant, or fail.
+    def __copy__(self):
+        return self
+
+    def __deepcopy__(self, memo):
+        return self
+
 
 def _as_frozenset(value):
     """Return a list, tuple or set as a frozenset, and any other value unchanged."""
@@ -267,8 +276,8 @@ class OneOfVar(_Constant, Var):
 
     def __new__(cls, *args, **kwargs):
         # z3's classes give the operators their meaning, so the class follows the values' type.
-        # Without values, e.g., when Python copies a variable, the class stays as it is. Values
-        # that are not a list or tuple are rejected by _check_values.
+        # When no values are given, the class stays as it is. Values that are not a list or
+        # tuple are rejected by _check_values.
         chosen = cls
         values = kwargs.get("values", args[1] if len(args) > 1 else None)
         if isinstance(values, (list, tuple)):
@@ -1032,6 +1041,7 @@ class Spec:
         """Raise SpecError unless the formula's constants and functions fit the declarations.
 
         The checks are:
+         - the formula is quantifier-free.
          - each constant is a declared variable, not an ExternalVar.
          - each constant has the sort of its variable's kind. A SomeOfVar with a separator may
            also appear as a string constant, i.e., its text.
@@ -1040,6 +1050,11 @@ class Spec:
            is compared with, consists of the variable's values.
          - the formula declares no functions of its own.
         """
+        quantified = _quantified_part(formula)
+        if quantified is not None:
+            raise SpecError(f"{where} contains the quantified formula {quantified}; formulas are "
+                            f"quantifier-free, so that they can be decided once their variables "
+                            f"have values.")
         constants, functions, parents = _formula_parts(formula)
         for const in sorted(constants, key=lambda c: (c.decl().name(), c.sort().name())):
             name = const.decl().name()
@@ -1130,16 +1145,10 @@ class Spec:
         return position
 
     def _check_guard(self, guard, first, node, order, stage_of):
-        """Raise SpecError unless the guard is quantifier-free, fits the declarations, and uses
-        only variables of stages before position first.
+        """Raise SpecError unless the guard fits the declarations and uses only variables of
+        stages before position first.
         """
         where = f"The guard {guard} of {node}"
-        quantified = _quantified_part(guard)
-        if quantified is not None:
-            raise SpecError(
-                f"{where} contains the quantified formula {quantified}; a guard is "
-                f"quantifier-free, so that the walk can decide it once its variables have values."
-            )
         self._check_terms(guard, where)
         for name in sorted(formula_variables(guard)):
             if name not in stage_of:

@@ -1,5 +1,6 @@
 """Tests for the declarations of a spec: variables, formulas, constraints, tables and pipelines."""
 
+import copy
 import dataclasses
 from fractions import Fraction
 
@@ -144,11 +145,10 @@ def test_formula_variables():
     formula = Or(x == y, Not(Has(SET("s"), "a")), Implies(n < 3, And(x == "1", x != "2")))
     assert formula_variables(formula) == {"x", "y", "s", "n"}
     assert formula_variables(z3.BoolVal(True)) == frozenset()
-    # A quantified constraint is accepted, and its bound variable is not a spec variable
+    # The bound variable of a quantifier is not a spec variable
     bound = z3.Const("e", z3.StringSort())
     quantified = z3.ForAll([bound], Implies(z3.Contains(bound, "%a%"), x == bound))
     assert formula_variables(quantified) == {"x"}
-    flat(bits("x"), [Constraint("C", quantified, "message")])
 
 
 # Constraints, tables and stages
@@ -396,8 +396,14 @@ SPEC_ERRORS = [
              Stage("S", ["x"]),
              When(z3.Exists([BOUND], And(S("x") == BOUND, z3.PrefixOf("1", BOUND))),
                   [Stage("T", ["y"])])]),
-         SpecError, "contains the quantified formula .*; a guard is quantifier-free",
+         SpecError, "contains the quantified formula .*; formulas are quantifier-free",
          "quantified guard"),
+    case(lambda: flat([BoolVar("b")],
+                      [Constraint("C", z3.ForAll([z3.Int("a")], z3.Bool("b")), "")]),
+         SpecError, "Constraint 'C' contains the quantified formula", "quantified constraint"),
+    case(lambda: flat([OneOfVar("x", ("1",))], tables=[Table(
+             "t", ("x",), [("1",)], guard=z3.Exists([BOUND], S("x") == BOUND))]),
+         SpecError, "guard of table 't' contains the quantified formula", "quantified table guard"),
     case(lambda: flat([OneOfVar("t", (1, 4))], [Constraint("C", z3.Int("t") == 5, "m")]),
          SpecError, "uses OneOfVar 't' in t == 5; 5 is not one of its values",
          "integer literal not a value"),
@@ -717,6 +723,14 @@ def test_one_of_var_class_follows_values():
     back = dataclasses.replace(n, values=("c",))
     assert back.values == ("c",) and back.sort() == z3.StringSort()
     assert isinstance(OneOfVar.__new__(type(n)), type(n))
+
+
+def test_a_copy_of_a_variable_is_the_variable():
+    variables = [OneOfVar("p", ("a", "b"), default="a"), OneOfVar("t", (1, 4)),
+                 SomeOfVar("s", ("u",)), NumericVar("n", "int"), BoolVar("b")]
+    for v in variables:
+        assert copy.copy(v) is v and copy.deepcopy(v) is v
+    assert copy.deepcopy(variables)[0] is variables[0]
 
 
 @pytest.mark.parametrize("value, holds", [((), True), (("a",), True), (("b", "a"), True),
