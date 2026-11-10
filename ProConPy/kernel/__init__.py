@@ -12,6 +12,6 @@ Modules, in dependency order:
     spec      declarations: variables, constraints, tables, stage grammar
     _encoding the theory rewritten for the solver (private, used by the engine)
     engine    queries on (Phi, sigma)
-    session   sigma, the transitions, the walk over the stage grammar, startup checks
+    session   sigma, the transitions, the pipeline walk, startup checks
     views     views of a session for the widgets and external clients
 """

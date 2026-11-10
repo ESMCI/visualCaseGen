@@ -819,16 +819,16 @@ class Choice:
         object.__setattr__(self, "whens", whens)
 
 
-def _walk(pipeline, guards=()):
+def _pipeline_walk(pipeline, guards=()):
     """Yield (stage, guards above it) for each stage, in the flattened order."""
     for node in pipeline:
         if isinstance(node, Stage):
             yield node, guards
         elif isinstance(node, When):
-            yield from _walk(node.pipeline, guards + (node.guard,))
+            yield from _pipeline_walk(node.pipeline, guards + (node.guard,))
         else:
             for when in node.whens:
-                yield from _walk(when.pipeline, guards + (when.guard,))
+                yield from _pipeline_walk(when.pipeline, guards + (when.guard,))
 
 
 def stages(pipeline):
@@ -842,7 +842,7 @@ def stages(pipeline):
     pipeline : sequence of Stage, When and Choice
         The pipeline.
     """
-    return tuple(stage for stage, _ in _walk(pipeline))
+    return tuple(stage for stage, _ in _pipeline_walk(pipeline))
 
 
 def path_condition(pipeline, stage_name):
@@ -859,7 +859,7 @@ def path_condition(pipeline, stage_name):
     stage_name : str
         The name of the stage.
     """
-    for stage, guards in _walk(pipeline):
+    for stage, guards in _pipeline_walk(pipeline):
         if stage.name == stage_name:
             if not guards:
                 return z3.BoolVal(True)

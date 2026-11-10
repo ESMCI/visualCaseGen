@@ -2,9 +2,13 @@
 
 The engine answers the following queries:
  - valid: can variable x take value o, given the rest of the assignment?
- - rows: which values of several variables are valid, given the rest of the assignment?
+ - validities: which values of several variables are valid, given the rest of the assignment?
  - implied: which variables have exactly one valid value?
  - consistent: is the assignment satisfiable with the theory?
+ - satisfiable: are the assignment and some formulas of the spec, such as guards, satisfiable
+   with the theory?
+ - determined: in two configurations that agree on some variables, does a variable have the
+   same value?
  - explain: why is value o invalid for variable x? The answer names the assertions of the
    theory and the assigned variables that exclude it.
 
@@ -16,26 +20,39 @@ all hold together. The engine decides this with one solver check per value. The 
 not added to a solver: each check passes it along (as assumptions), so no solver keeps an
 assignment from one check to the next.
 
-The engine uses two solvers with the same theory:
- - one for valid, rows, implied and consistent.
+The engine uses three solvers with the same theory:
+ - one for the queries valid, validities, implied, consistent and satisfiable.
  - one for explain. In it, each assertion is switched on by its own Boolean, its tracker, and
    every check switches all trackers on. When a value is invalid, the solver names the
    trackers it needed, i.e., the assertions that exclude the value. This solver is built when
    the first explanation is asked for, because the trackers make every check slower.
+ - one for determined. It holds the theory twice, the second time with every variable renamed,
+   so that one check can compare two configurations. It is built on the first such question,
+   and discard_determined frees it when no more are expected, e.g., after the startup checks.
+A formula of the spec that is not in the theory, such as a guard, is rewritten like the theory
+before it is checked (see Encoding.rewrite). If it keeps atoms as written, their linking
+clauses are added to the solvers, which then keep them.
 When the encoding keeps atoms as written, the solvers work on z3 strings for those atoms, and
 their memory can grow without bound over many checks. The engine does not limit it; a spec whose
 encoding keeps nothing does not have this problem.
 
 For a SomeOfVar, valid and explain take either a whole subset or one of its values. One value v
 asks whether v can be in the subset while the variable's other values stay in or out as the
-assignment has them, as an entry of rows does. For example, with "energy" chosen and a
+assignment has them, as an entry of validities does. For example, with "energy" chosen and a
 constraint that excludes "energy" and "mass" together, "mass" is invalid: adding it to the
 choice would break the constraint. An ExternalVar is always valid.
+
+A variable is implied when it has exactly one valid value. The engine finds it with two checks:
+it asks the solver for any configuration without the variable's value and reads the value
+there, then checks that no other value is possible. For a SomeOfVar that has a value in the
+assignment, each of its values is judged in the same way, with the other values as the
+assignment has them. A real number is reported only if a float holds it exactly, e.g., 0.5 but
+not 1/3.
 
 A check can end without an answer (unknown), e.g., on nonlinear arithmetic or strings, or
 when it reaches the time limit. The engine never treats such an answer as valid
 or invalid:
- - valid, consistent and the entries of rows are None instead of True or False.
+ - valid, consistent and the entries of validities are None instead of True or False.
  - a variable is implied only if every other value is invalid.
  - explain returns None.
 A query with such answers logs one warning that lists them, with the reason z3 gives.
@@ -47,11 +64,12 @@ are left out of every check.
 import logging
 import warnings
 from dataclasses import dataclass
+from fractions import Fraction
 
 import z3
 
 from ._encoding import MAX_TUPLES, encode
-from .spec import BoolVar, ExternalVar, OneOfVar, SomeOfVar
+from .spec import BoolVar, ExternalVar, NumericVar, OneOfVar, SomeOfVar, _formula_parts
 
 #: The default time limit of each check, in milliseconds.
 TIMEOUT_MS = 1_000
@@ -99,8 +117,11 @@ class Engine:
             self.trackers.append(tracker)
             self.tracked.append(z3.Implies(tracker, assertion.formula))
             self.named[tracker.get_id()] = (assertion.kind, assertion.name)
+        # Linking clauses added for formulas outside the theory, and the variables linked so far
+        self.links, self.linked = [], set(self.encoding.links)
         self.solver = self._solver(self.formulas)
         self.explainer = None
+        self.paired = None
         if self.encoding.kept:
             names = sorted({f"{k.kind} {k.name!r}" for k in self.encoding.kept})
             warnings.warn(f"The encoding keeps {len(self.encoding.kept)} atoms as written, in "
@@ -131,10 +152,10 @@ class Engine:
         literals = [literal for literal, _ in self._assumptions(sigma, name, value)]
         answer = self._check(literals + list(self.encoding.literals(name, value)), undecided,
                              f"{name}={value!r}")
-        _warn("valid", undecided)
+        _warn_undecided("valid", undecided)
         return answer
 
-    def rows(self, sigma, names):
+    def validities(self, sigma, names):
         """Return, for each variable, which of its options are valid.
 
         The options are the values of a OneOfVar, True and False for a BoolVar, and the values
@@ -151,39 +172,41 @@ class Engine:
             Variables of kind OneOfVar, SomeOfVar or BoolVar.
         """
         undecided = {}
-        result = {name: self._row(sigma, name, undecided) for name in names}
-        _warn("rows", undecided)
+        result = {name: self._validity(sigma, name, undecided) for name in names}
+        _warn_undecided("validities", undecided)
         return result
 
     def implied(self, sigma, names):
         """Return the implied value of each variable that has exactly one valid value.
 
         A variable is implied only if every other value is invalid. For a SomeOfVar, the
-        implied value is the subset, when each of its values is either forced into it or
-        excluded from it, with the other values as the assignment has them. As for rows, the
-        variables are of kind OneOfVar, SomeOfVar or BoolVar.
+        implied value is a subset. If the SomeOfVar has a value in the assignment, the subset
+        is implied when each of its values is either forced into it or excluded from it, with
+        the other values as the assignment has them.
 
         Parameters
         ----------
         sigma : mapping of str to value
             The (partial) assignment, with values as in the spec.
         names : sequence of str
-            Variables of kind OneOfVar, SomeOfVar or BoolVar.
+            Variables of any kind except ExternalVar.
         """
         implied, undecided = {}, {}
         for name in names:
-            row = self._row(sigma, name, undecided)
-            if isinstance(self.spec.variable(name), SomeOfVar):
-                can_be_out = {v: self._check([a for a, _ in self._assumptions(sigma, name, v)]
-                                             + [z3.Not(literal)], undecided,
-                                             f"{name} without {v!r}")
-                              for v, literal in self._options(name)}
-                if all(row[v] is not None and can_be_out[v] is not None
-                       and row[v] != can_be_out[v] for v in row):
-                    implied[name] = frozenset(v for v in row if row[v])
-            elif None not in row.values() and list(row.values()).count(True) == 1:
-                implied[name] = next(option for option, valid in row.items() if valid)
-        _warn("implied", undecided)
+            variable = self.spec.variable(name)
+            if isinstance(variable, ExternalVar):
+                raise ValueError(f"{variable._describe()} has no value that the solver can "
+                                 f"imply.")
+            if isinstance(variable, SomeOfVar) and name in sigma:
+                forced = [self._only_value(sigma, name, v, undecided) for v in variable.values]
+                if None not in forced:
+                    implied[name] = frozenset(v for v, inside in zip(variable.values, forced)
+                                              if inside)
+            else:
+                value = self._only_value(sigma, name, None, undecided)
+                if value is not None:
+                    implied[name] = value
+        _warn_undecided("implied", undecided)
         return implied
 
     def consistent(self, sigma):
@@ -198,8 +221,78 @@ class Engine:
         undecided = {}
         literals = [literal for literal, _ in self._assumptions(sigma)]
         answer = self._check(literals, undecided, "the assignment")
-        _warn("consistent", undecided)
+        _warn_undecided("consistent", undecided)
         return answer
+
+    def satisfiable(self, sigma, formulas, timeout_ms=None):
+        """Return True if the assignment and the formulas are satisfiable with the theory,
+        False if they are not, and None if the solver does not decide.
+
+        Parameters
+        ----------
+        sigma : mapping of str to value
+            The (partial) assignment, with values as in the spec.
+        formulas : sequence of z3 Boolean expressions
+            Formulas over the spec's variables, e.g., guards. They are normalized (see
+            Spec.normalize) and rewritten like the theory.
+        timeout_ms : int or None
+            The time limit of this check. None uses the engine's.
+        """
+        undecided = {}
+        literals = [literal for literal, _ in self._assumptions(sigma)]
+        answer = self._check(literals + [self._formula(f) for f in formulas], undecided,
+                             "the formulas", timeout_ms=timeout_ms)
+        _warn_undecided("satisfiable", undecided)
+        return answer
+
+    def determined(self, formulas, agreements, name, timeout_ms=None):
+        """Return whether a variable takes the same value in any two configurations that agree
+        on some variables.
+
+        The question is asked of two copies of the theory, i.e., two configurations that each
+        satisfy it. The formulas hold in the first one. Each agreement is a condition and some
+        variables: if the condition holds in the first configuration, the variables take the
+        same values in both. The variable is determined if it then takes the same value in both.
+        For example, with a table that gives y for each value of x, y is determined by the
+        agreement (True, ["x"]).
+
+        Return (True, None) if the variable is determined, (False, (value, other)) with two of
+        its values if it is not, and (None, None) if the solver does not decide.
+
+        Parameters
+        ----------
+        formulas : sequence of z3 Boolean expressions
+            Formulas over the spec's variables that hold in the first configuration.
+        agreements : sequence of (z3 Boolean expression, sequence of str)
+            The conditions, on the first configuration, and the variables that agree when they
+            hold. ExternalVars are left out.
+        name : str
+            The name of the variable.
+        timeout_ms : int or None
+            The time limit of this check. None uses the engine's.
+        """
+        solver = self._pairing()
+        assumed = [self._formula(f) for f in formulas]
+        for condition, names in agreements:
+            same = [self._same(other) for other in names
+                    if not isinstance(self.spec.variable(other), ExternalVar)]
+            if same:
+                assumed.append(z3.Implies(self._formula(condition), z3.And(same)))
+        assumed.append(z3.Not(self._same(name)))
+        undecided = {}
+        answer = self._check(assumed, undecided, f"{name} determined", solver, timeout_ms)
+        _warn_undecided("determined", undecided)
+        if answer is None:
+            return None, None
+        if answer is False:
+            return True, None
+        model = solver.model()
+        return False, (self._value(model, name), self._value(model, name, copy=True))
+
+    def discard_determined(self):
+        """Discard the solver for determined, to free its memory. A later question builds it
+        again."""
+        self.paired = None
 
     def explain(self, sigma, name, value):
         """Return why the variable cannot take the value, or None if it can or if the solver
@@ -227,7 +320,7 @@ class Engine:
         literals = [literal for literal, _ in assumed] + list(self.encoding.literals(name, value))
         undecided, solver = {}, self._explaining()
         answer = self._check(self.trackers + literals, undecided, f"{name}={value!r}", solver)
-        _warn("explain", undecided)
+        _warn_undecided("explain", undecided)
         if answer is not False:
             return None
         core = solver.unsat_core()
@@ -244,7 +337,7 @@ class Engine:
         solver = z3.Solver(ctx=self.ctx)
         if self.timeout_ms is not None:
             solver.set("timeout", self.timeout_ms)
-        solver.add(list(self.encoding.definitions) + formulas)
+        solver.add(list(self.encoding.definitions) + self.links + formulas)
         return solver
 
     def _explaining(self):
@@ -252,6 +345,111 @@ class Engine:
         if self.explainer is None:
             self.explainer = self._solver(self.tracked)
         return self.explainer
+
+    def _pairing(self):
+        """Return the solver for determined, with the theory and its renamed copy."""
+        if self.paired is None:
+            self.paired = self._solver(self.formulas)
+            self.paired.add([self._copy(f) for f in
+                             list(self.encoding.definitions) + self.links + self.formulas])
+        return self.paired
+
+    def _copy(self, formula):
+        """Return the formula with each constant replaced by its copy.
+
+        The copy of a constant is named with the encoding's prefix twice, e.g., !!physics for
+        physics and !!!physics="simple" for !physics="simple". No variable or indicator name
+        starts with it, so a copy never takes the name of another constant.
+        """
+        prefix = self.encoding.prefix * 2
+        pairs = [(c, z3.Const(f"{prefix}{c.decl().name()}", c.sort()))
+                 for c in _formula_parts(formula)[0]]
+        return z3.substitute(formula, *pairs) if pairs else formula
+
+    def _terms(self, name):
+        """Return the constants and indicators that hold the value of a variable."""
+        variable = self.spec.variable(name)
+        if isinstance(variable, (OneOfVar, SomeOfVar)):
+            return [self.encoding.indicators[(name, v)] for v in variable.values]
+        return [self.encoding.constants[name]]
+
+    def _same(self, name):
+        """Return the formula that a variable takes the same value in both copies."""
+        return z3.And([term == self._copy(term) for term in self._terms(name)])
+
+    def _value(self, model, name, copy=False):
+        """Return the value of a variable in a model, as in the spec, or None for a number that
+        is not rational.
+
+        With copy, the value of its copy. A real number is a Fraction unless it is an integer.
+        """
+        variable = self.spec.variable(name)
+        terms = self._terms(name)
+        if copy:
+            terms = [self._copy(term) for term in terms]
+        values = [model.eval(term, model_completion=True) for term in terms]
+        if isinstance(variable, OneOfVar):
+            return next((v for v, value in zip(variable.values, values) if z3.is_true(value)),
+                        None)
+        if isinstance(variable, SomeOfVar):
+            return frozenset(v for v, value in zip(variable.values, values) if z3.is_true(value))
+        if isinstance(variable, BoolVar):
+            return z3.is_true(values[0])
+        if z3.is_int_value(values[0]):
+            return values[0].as_long()
+        if not z3.is_rational_value(values[0]):
+            return None
+        number = values[0].as_fraction()
+        return int(number) if number.denominator == 1 else number
+
+    def _only_value(self, sigma, name, element, undecided):
+        """Return the only value that a variable can take given the rest of the assignment, or
+        None if it can take several or the solver does not decide.
+
+        With element, a value of a SomeOfVar, return True if the element must be in the subset
+        and False if it must be out, with the other values as the assignment has them.
+        """
+        assumed = [literal for literal, _ in self._assumptions(sigma, name, element)]
+        label = name if element is None else f"{name} with {element!r}"
+        if self._check(assumed, undecided, label) is not True:
+            return None
+        model = self.solver.model()
+        if element is None:
+            value = self._value(model, name)
+            if isinstance(value, Fraction):
+                # A float stands for its shortest decimal text, as in the spec
+                exact = float(value)
+                value = exact if Fraction(str(exact)) == value else None
+            if value is None:
+                return None
+            other = z3.Not(z3.And(list(self.encoding.literals(name, value))))
+        else:
+            indicator = self.encoding.indicators[(name, element)]
+            value = z3.is_true(model.eval(indicator, model_completion=True))
+            other = z3.Not(indicator) if value else indicator
+        if self._check(assumed + [other], undecided, f"{label} other than {value!r}") is False:
+            return value
+        return None
+
+    def _formula(self, formula):
+        """Return a formula of the spec normalized and rewritten in the engine's context.
+
+        The linking clauses that it needs and the solvers do not have yet are added to them.
+        """
+        rewritten, links, kept = self.encoding.rewrite(self.spec.normalize(formula))
+        if kept:
+            warnings.warn(f"The formula {formula} keeps {len(kept)} atoms as written; queries "
+                          f"on it may be undecided.", stacklevel=3)
+        for name, clause in links.items():
+            if name not in self.linked:
+                self.linked.add(name)
+                self.links.append(clause)
+                for solver in (self.solver, self.explainer):
+                    if solver is not None:
+                        solver.add(clause)
+                if self.paired is not None:
+                    self.paired.add(clause, self._copy(clause))
+        return rewritten
 
     def _assumptions(self, sigma, name=None, value=None):
         """Return the literals of the assignment that a query about the value of a variable
@@ -277,29 +475,39 @@ class Engine:
             pairs += [(literal, other) for literal in literals]
         return pairs
 
-    def _row(self, sigma, name, undecided):
+    def _validity(self, sigma, name, undecided):
         """Return whether each option of a variable is valid, given the rest of the
         assignment."""
-        row = {}
+        result = {}
         for option, literal in self._options(name):
             assumed = [lit for lit, _ in self._assumptions(sigma, name, option)]
-            row[option] = self._check(assumed + [literal], undecided, f"{name}={option!r}")
-        return row
+            result[option] = self._check(assumed + [literal], undecided, f"{name}={option!r}")
+        return result
 
-    def _check(self, literals, undecided, label, solver=None):
+    def _check(self, literals, undecided, label, solver=None, timeout_ms=None):
         """Return True (sat), False (unsat) or None (unknown) for the theory and the literals.
 
-        For unknown, add the label of the check and z3's reason to undecided.
+        For unknown, add the label of the check and z3's reason to undecided. A time limit
+        given here holds for this check only.
         """
         solver = solver if solver is not None else self.solver
-        result = solver.check(*literals)
+        if timeout_ms is None:
+            result = solver.check(*literals)
+        else:
+            solver.set("timeout", timeout_ms)
+            try:
+                result = solver.check(*literals)
+            finally:
+                # z3 reads the largest unsigned 32-bit number as no limit
+                solver.set("timeout", self.timeout_ms if self.timeout_ms is not None
+                           else 4294967295)
         if result == z3.unknown:
             undecided[label] = solver.reason_unknown()
             return None
         return result == z3.sat
 
     def _options(self, name):
-        """Return (option, literal) for each option of a variable, as rows reports them."""
+        """Return (option, literal) for each option of a variable, as validities reports them."""
         variable = self.spec.variable(name)
         if isinstance(variable, (OneOfVar, SomeOfVar)):
             return [(v, self.encoding.indicators[(name, v)]) for v in variable.values]
@@ -309,7 +517,7 @@ class Engine:
         raise ValueError(f"{variable._describe()} has no list of options.")
 
 
-def _warn(query, undecided):
+def _warn_undecided(query, undecided):
     """Log the checks of a query that the solver did not decide, if any, in one warning."""
     if undecided:
         checks = "; ".join(f"{label} ({reason})" for label, reason in undecided.items())

@@ -88,3 +88,4 @@ jobs:
           conda activate visualCaseGen
           pytest tests/5_kernel/test_encoding.py --all -m slow
           pytest tests/5_kernel/test_engine.py --all -m slow
+          pytest tests/5_kernel/test_session.py --all -m slow
