@@ -172,6 +172,46 @@ def test_constraint_and_table_store_their_fields():
     assert table.guard is None and hash(table) == hash(table)
 
 
+def test_constraint_provenance():
+    formula = S("x") == "1"
+    assert Constraint("C", formula, "message").provenance == ""
+    assert Constraint("C", formula, "message", "a list").provenance == "a list"
+    with pytest.raises(TypeError, match="provenance of constraint 'C' must be a string"):
+        Constraint("C", formula, "message", provenance=None)
+
+
+def test_set_cells_are_built_once():
+    """Two tables with the same set cell share its formula."""
+    diagnostics = SomeOfVar("diagnostics", ("mass", "energy"))
+    s = flat([diagnostics], tables=[Table("t1", ("diagnostics",), [[{"mass"}]]),
+                                    Table("t2", ("diagnostics",), [[{"mass"}]])])
+    first, second = [a.formula for a in s.assertions() if a.kind == "table"]
+    # Each table is the Or of its one row, the And of its one cell
+    assert first.arg(0).arg(0).get_id() == second.arg(0).arg(0).get_id()
+
+
+def test_spec_write(tmp_path):
+    physics = OneOfVar("physics", ("simple", "complex"))
+    diagnostics = SomeOfVar("diagnostics", ("mass", "energy"))
+    tiles = NumericVar("tiles", "int", lower=1)
+    s = flat([physics, diagnostics, tiles],
+             [Constraint("C", Implies(physics == "complex", tiles > 2), "m", "a note")],
+             [Table("diagnostics by physics", ("physics", "diagnostics"),
+                    [("simple", {"mass"}), ("complex", {"mass", "energy"})],
+                    guard=tiles < 8, provenance="a list")])
+    s.write(tmp_path / "out", header="from a test")
+    out = tmp_path / "out"
+    assert (out / "SPEC.txt").read_text() == "from a test\n\n3 variables, 1 constraints, 1 tables\n"
+    assert (out / "variables.csv").read_text().splitlines() == [
+        "name,kind,values", "physics,OneOfVar,simple|complex", "diagnostics,SomeOfVar,mass|energy",
+        "tiles,NumericVar,"]
+    constraints = (out / "constraints.txt").read_text()
+    assert constraints.startswith("name: C\nprovenance: a note\nmessage: m\n(=> ")
+    assert (out / "table_000_diagnostics_by_physics.csv").read_text().splitlines() == [
+        "# table: diagnostics by physics", "# guard: (< tiles 8)", "# provenance: a list",
+        "physics,diagnostics", "simple,mass", "complex,energy|mass"]
+
+
 def test_stage_policy():
     assert Stage("S", ["x"], "require-confirm").policy == {"require-confirm"}
     assert Stage("S", ["x"], ["require-confirm", "skip-if-implied"]).policy == \

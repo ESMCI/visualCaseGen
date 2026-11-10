@@ -105,10 +105,12 @@ session.
 
 from __future__ import annotations
 
+import csv
 import math
 import re
 from dataclasses import FrozenInstanceError, dataclass, field
 from fractions import Fraction
+from pathlib import Path
 from types import MappingProxyType
 
 import z3
@@ -632,6 +634,15 @@ def _subset_is(variable, elements):
                    for value in variable.values])
 
 
+def _subset_formula(variable, elements, subsets):
+    """Return _subset_is(variable, elements), taking it from, or adding it to, a dictionary by
+    (variable name, elements)."""
+    key = (variable.name, elements)
+    if key not in subsets:
+        subsets[key] = _subset_is(variable, elements)
+    return subsets[key]
+
+
 def _comparisons(formula):
     """Yield each equality or Distinct of a formula with its terms. A conversion between integer
     and real around a term, e.g., ToReal(tiles) in tiles == 5.0, is left out."""
@@ -700,11 +711,15 @@ def _value_of(variable, literal):
 
 @dataclass(frozen=True)
 class Constraint:
-    """A named formula with an error message."""
+    """A named formula with an error message and a source.
+
+    The provenance says where the formula comes from.
+    """
 
     name: str
     formula: z3.BoolRef
     message: str
+    provenance: str = ""
 
     def __post_init__(self):
         if not isinstance(self.name, str) or not self.name:
@@ -712,6 +727,8 @@ class Constraint:
         _check_formula(self.formula, f"The formula of constraint {self.name!r}")
         if not isinstance(self.message, str):
             raise TypeError(f"The message of constraint {self.name!r} must be a string.")
+        if not isinstance(self.provenance, str):
+            raise TypeError(f"The provenance of constraint {self.name!r} must be a string.")
 
 
 @dataclass(frozen=True)
@@ -986,7 +1003,10 @@ class Spec:
         then a bounds clause for each NumericVar with a bound, then a formula for each table.
         Constraints and table guards are normalized (see normalize).
         """
-        result = [Assertion("constraint", c.name, self.normalize(c.formula))
+        # Many constraints and tables test a SomeOfVar for the same subset, so the formula of
+        # each (variable, subset) is built once
+        subsets = {}
+        result = [Assertion("constraint", c.name, self._normalize(c.formula, subsets))
                   for c in self.constraints]
         for variable in self.variables:
             if isinstance(variable, OneOfVar):
@@ -1007,13 +1027,18 @@ class Spec:
                 if bounds:
                     formula = bounds[0] if len(bounds) == 1 else z3.And(bounds)
                     result.append(Assertion("bounds", variable.name, formula))
+        def cell(variable, value):
+            if isinstance(variable, SomeOfVar):
+                return _subset_formula(variable, value, subsets)
+            return _cell(variable, value)
+
         for table in self.tables:
             columns = [self._by_name[name] for name in table.columns]
-            rows = [z3.And([_cell(variable, value) for variable, value in zip(columns, row)])
+            rows = [z3.And([cell(variable, value) for variable, value in zip(columns, row)])
                     for row in table.rows]
             formula = z3.Or(rows) if rows else z3.BoolVal(False)
             if table.guard is not None:
-                formula = z3.Implies(self.normalize(table.guard), formula)
+                formula = z3.Implies(self._normalize(table.guard, subsets), formula)
             result.append(Assertion("table", table.name, formula))
         return tuple(result)
 
@@ -1031,6 +1056,11 @@ class Spec:
         formula : z3 Boolean expression
             A formula over the spec's variables, e.g., a constraint or a guard.
         """
+        return self._normalize(formula, {})
+
+    def _normalize(self, formula, subsets):
+        """Return the normalized formula, taking the subset formulas from, and adding them
+        to, a dictionary by (variable name, subset)."""
         constants, _, parents = _formula_parts(formula)
         replacements = []
         for constant in constants:
@@ -1042,10 +1072,65 @@ class Spec:
                 literal = _compared_literal(atom, constant)
                 if isinstance(literal, str):
                     values, unknown = variable.parse(literal)
-                    equal = z3.BoolVal(False) if unknown else _subset_is(variable, values)
+                    equal = z3.BoolVal(False) if unknown \
+                        else _subset_formula(variable, values, subsets)
                     is_equality = atom.decl().kind() == z3.Z3_OP_EQ
                     replacements.append((atom, equal if is_equality else z3.Not(equal)))
         return z3.substitute(formula, *replacements) if replacements else formula
+
+    def write(self, directory, header=""):
+        """Write the spec as files, for reading and debugging.
+
+        The files are:
+         - SPEC.txt: the header, then the number of variables, constraints and tables.
+         - variables.csv: one line per variable, with its kind and its values.
+         - constraints.txt: each constraint's name, provenance, message and formula.
+         - one CSV file per table, whose first lines give the table's name, guard and
+           provenance. A SomeOfVar cell is its sorted values joined by "|".
+        Formulas are written in SMT-LIB form, since z3's usual printing shortens large
+        formulas.
+
+        Parameters
+        ----------
+        directory : str or Path
+            The directory to write into. It is created if needed.
+        header : str
+            A text for the top of SPEC.txt, e.g., the sources of the spec.
+        """
+        def one_line(formula):
+            return " ".join(formula.sexpr().split())
+
+        def text(value):
+            if isinstance(value, frozenset):
+                return "|".join(sorted(str(v) for v in value))
+            return str(value)
+
+        directory = Path(directory)
+        directory.mkdir(parents=True, exist_ok=True)
+        counts = (f"{len(self.variables)} variables, {len(self.constraints)} constraints, "
+                  f"{len(self.tables)} tables")
+        (directory / "SPEC.txt").write_text((header + "\n\n" if header else "") + counts + "\n")
+        with open(directory / "variables.csv", "w", newline="") as f:
+            writer = csv.writer(f)
+            writer.writerow(["name", "kind", "values"])
+            for variable in self.variables:
+                kind = next(k for k in (OneOfVar, SomeOfVar, NumericVar, BoolVar, ExternalVar)
+                            if isinstance(variable, k))
+                values = getattr(variable, "values", ())
+                writer.writerow([variable.name, kind.__name__, "|".join(str(v) for v in values)])
+        with open(directory / "constraints.txt", "w") as f:
+            for c in self.constraints:
+                f.write(f"name: {c.name}\nprovenance: {c.provenance}\nmessage: {c.message}\n"
+                        f"{c.formula.sexpr()}\n\n")
+        for i, table in enumerate(self.tables):
+            name = re.sub(r"[^A-Za-z0-9_.-]+", "_", table.name)
+            with open(directory / f"table_{i:03d}_{name}.csv", "w", newline="") as f:
+                f.write(f"# table: {table.name}\n")
+                guard = one_line(table.guard) if table.guard is not None else ""
+                f.write(f"# guard: {guard}\n# provenance: {table.provenance}\n")
+                writer = csv.writer(f)
+                writer.writerow(table.columns)
+                writer.writerows([text(v) for v in row] for row in table.rows)
 
     def validate(self):
         """Check how the declarations fit together. Raise SpecError for the first problem.

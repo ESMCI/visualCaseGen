@@ -276,9 +276,10 @@ class _Encoder:
             else:
                 formula = self._rewrite(a.formula)
             encoded.append(Assertion(a.kind, a.name, formula))
+        # Looking for the kept atoms walks every assertion, so it is skipped when none is kept
         kept = tuple(KeptAtom(atom, a.kind, a.name, self.reasons[atom.get_id()])
                      for a in assertions for atom in _atoms(a.formula)
-                     if atom.get_id() in self.reasons)
+                     if atom.get_id() in self.reasons) if self.reasons else ()
         return Encoding(self.spec, self.ctx, MappingProxyType(self.constants),
                         MappingProxyType(self.indicators),
                         tuple(self.definitions + list(self.links.values())), tuple(encoded), kept,
