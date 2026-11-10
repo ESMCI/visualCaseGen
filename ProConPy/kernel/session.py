@@ -1,34 +1,44 @@
 """The session: the user's choices (sigma), the configuration and the stage pipeline.
 
-A session owns its spec, engine, the user's choices and views. There is no
-module-level or class-level state, so several sessions can exist in one process.
+A session owns its spec, engine and the user's choices, and gives views of them
+(session.views and session.stage_views, see views). There is no module-level or class-level
+state, so several sessions can exist in one process.
 
 The session's state is the user's choices (sigma): the values the user has set, including the
-defaults the user applied, and a confirmation for each stage with the require-confirm policy.
+defaults the user applied, a confirmation for each stage with the require-confirm policy, and
+the reopened stage, if any, i.e., a closed stage the user went back to (see reopen below).
 The configuration (sigma-bar) is the user's choices, the values that the skip-if-implied
 policy sets, and the implied values of the variables of skipped stages. It is derived after
 every transition (see Settling below).
 
-The user's choices change only through five transitions:
+The user's choices change only through six transitions:
  - assign(x, o): set variable x of the active stage to value o, if the engine shows o as
    valid. Otherwise assign refuses it: for an invalid o, with an explanation; for an o the
    engine cannot decide, with a message that says so and no explanation.
  - clear(x): unset variable x of the active stage.
  - revert(stage): unset the variables and confirmations of the stage and of all stages after it.
- - confirm(stage): mark the active stage as confirmed, once its variables have values.
+ - reopen(stage): go back to a closed stage and keep its values. The variables and
+   confirmations of the stages after it are unset, and so is its own confirmation. The stage
+   is then the active stage, although its variables have values, until the user's choices in
+   it change or the user confirms it. Its policies do not close it in the meantime. Assigning
+   a variable the value the user chose, or clearing a value that a policy set, changes no
+   choice.
+ - confirm(stage): mark the active stage as confirmed, once its variables have values. For a
+   reopened stage, confirming it also lets the pipeline walk go on.
  - apply_defaults(stage): set each unassigned variable of the active stage that has a default
    to that default, if it is valid. The defaults are checked one at a time, in the order of the
    variables, as assign would check them. The values become the user's choices.
-To change a variable of an earlier stage, the user reverts to that stage first. Since assign
-accepts only values the engine shows as valid, the theory and the user's choices always remain
-satisfiable together.
+To change a variable of an earlier stage, the user reopens that stage first, or reverts to it,
+which also unsets the stage's own variables. Since assign accepts only values the engine shows
+as valid, the theory and the user's choices always remain satisfiable together.
 
 The pipeline walk uses the configuration and works as follows:
  - A When is entered into only if its guard holds, and skipped otherwise.
  - A Choice is visited like the list of its Whens. The startup check guarantees that exactly
    one of their guards holds, so once one holds, the stages of the others are skipped.
- - A stage is open if one of its variables is unassigned, or if it has the require-confirm
-   policy and is not confirmed. The pipeline walk stops at the first open (active) stage.
+ - A stage is open if one of its variables is unassigned, if it has the require-confirm policy
+   and is not confirmed, or if it is the reopened stage. The pipeline walk stops at the first
+   open (active) stage.
 Guards are evaluated in their normalized form (see spec): the values are substituted and the
 result simplified, and a solver check on the guard decides what simplifying leaves open. Values
 are available because a guard uses only variables of earlier stages, and each of those has a
@@ -105,7 +115,7 @@ from types import MappingProxyType
 import z3
 
 from .engine import Engine, Explanation
-from .spec import (_LITERALS, BoolVar, Choice, ExternalVar, NumericVar, OneOfVar, SomeOfVar,
+from .spec import (_LITERALS, BoolVar, Choice, ExternalVar, NumericVar, SomeOfVar,
                    SpecError, Stage, When, _as_frozenset, _number_problem, formula_variables,
                    stages)
 
@@ -124,6 +134,8 @@ UNKNOWN = "unknown variable or stage"
 NOT_A_VALUE = "not a value of the variable"
 #: Why a transition was refused: the stage cannot be confirmed now.
 NOT_WAITING = "not waiting for a confirmation"
+#: Why a transition was refused: only a closed stage can be reopened.
+NOT_CLOSED = "not a closed stage"
 
 
 class GuardError(RuntimeError):
@@ -134,8 +146,8 @@ class GuardError(RuntimeError):
 class Result:
     """The result of a transition: accepted, or refused with a reason.
 
-    The reason is one of INVALID, UNDECIDED, NOT_ACTIVE, UNKNOWN, NOT_A_VALUE and
-    NOT_WAITING, with a message for the user. For INVALID, the explanation says why, if the
+    The reason is one of INVALID, UNDECIDED, NOT_ACTIVE, UNKNOWN, NOT_A_VALUE, NOT_WAITING
+    and NOT_CLOSED, with a message for the user. For INVALID, the explanation says why, if the
     solver gave one. A result is true when it is accepted.
     """
 
@@ -195,9 +207,9 @@ class Session:
         self._check_timeout_ms = check_timeout_ms
         self._check_pipeline()
         # The state, and the result of settling it
-        self._sigma, self._confirmed = MappingProxyType({}), frozenset()
+        self._sigma, self._confirmed, self._reopened = MappingProxyType({}), frozenset(), None
         self._callbacks, self._notifying = [], False
-        self._settled = self._settle(self._sigma, self._confirmed)
+        self._settled = self._settle(self._sigma, self._confirmed, self._reopened)
 
     # The state and what is derived from it
 
@@ -210,6 +222,11 @@ class Session:
     def confirmed(self):
         """Return the names of the confirmed stages."""
         return self._confirmed
+
+    @property
+    def reopened(self):
+        """Return the name of the reopened stage, or None."""
+        return self._reopened
 
     @property
     def configuration(self):
@@ -238,10 +255,26 @@ class Session:
 
         The session keeps the result of the last settling, which this always equals.
         """
-        return self._settle(self._sigma, self._confirmed)
+        return self._settle(self._sigma, self._confirmed, self._reopened)
+
+    @property
+    def views(self):
+        """Return the views of the variables, by name (see views)."""
+        # The views module imports this one, so it is imported here
+        from .views import View, Views
+        return Views(self, View, [v.name for v in self.spec.variables])
+
+    @property
+    def stage_views(self):
+        """Return the views of the stages, by name, in the flattened order (see views)."""
+        from .views import StageView, Views
+        return Views(self, StageView, [s.name for s in self._order])
 
     def observe(self, callback):
         """Call the callback with the session after every accepted transition.
+
+        The callbacks are called in the order they were registered. If one raises, the others
+        are still called, and then the first exception is raised. The transition is kept.
 
         Parameters
         ----------
@@ -263,7 +296,8 @@ class Session:
         to a subset the user has chosen is accepted exactly when the validity of that value shows it
         as valid, since both ask whether the value can join the other values as chosen. A
         NumericVar is judged on its number, so a number outside its bounds is invalid, with the
-        bounds as the explanation. An ExternalVar takes any value except None.
+        bounds as the explanation. An ExternalVar takes any value except None, and only a single
+        word if it is word-only.
 
         Parameters
         ----------
@@ -275,21 +309,14 @@ class Session:
         refused = self._check_active_variable(name)
         if refused is not None:
             return refused
-        variable = self.spec.variable(name)
-        if isinstance(variable, SomeOfVar):
+        if isinstance(self.spec.variable(name), SomeOfVar):
             value = _as_frozenset(value)
-        problem = _value_problem(variable, value)
-        if problem:
-            return Result(False, NOT_A_VALUE, f"{value!r} for {variable._describe()}: {problem}.")
-        assumed = self.assumptions(name)
-        answer = self.engine.valid(assumed, name, value)
-        if answer is None:
-            return Result(False, UNDECIDED, f"The solver did not decide whether {name} can be "
-                                            f"{value!r}.")
-        if not answer:
-            return Result(False, INVALID, f"{name} cannot be {value!r}.",
-                          self.engine.explain(assumed, name, value))
-        return self._change({**self._sigma, name: value}, self._confirmed)
+        refused = self._refusal(name, value)
+        if refused is not None:
+            return refused
+        # The value as the variable declares it, e.g., 1.0 for 1, so that its text is an option's
+        sigma = {**self._sigma, name: self.spec.variable(name)._declared(value)}
+        return self._change(sigma, self._confirmed, self._hold(sigma))
 
     def clear(self, name):
         """Unset a variable of the active stage.
@@ -302,8 +329,8 @@ class Session:
         refused = self._check_active_variable(name)
         if refused is not None:
             return refused
-        return self._change({n: v for n, v in self._sigma.items() if n != name},
-                            self._confirmed)
+        sigma = {n: v for n, v in self._sigma.items() if n != name}
+        return self._change(sigma, self._confirmed, self._hold(sigma))
 
     def revert(self, stage):
         """Unset the variables and confirmations of a stage and of all stages after it.
@@ -319,13 +346,41 @@ class Session:
         sigma = {n: v for n, v in self._sigma.items()
                  if self._position[self._stage_of[n]] < position}
         confirmed = frozenset(s for s in self._confirmed if self._position[s] < position)
-        return self._change(sigma, confirmed)
+        # A reopened stage before this one stays reopened
+        reopened = self._reopened
+        if reopened is not None and self._position[reopened] >= position:
+            reopened = None
+        return self._change(sigma, confirmed, reopened)
+
+    def reopen(self, stage):
+        """Go back to a closed stage and keep its values.
+
+        The variables and confirmations of the stages after it are unset, and so is its own
+        confirmation. The stage is then the active stage until the user's choices in it change
+        or the user confirms it.
+
+        Parameters
+        ----------
+        stage : str
+            The name of the stage.
+        """
+        if stage not in self._stages:
+            return Result(False, UNKNOWN, f"The pipeline has no stage named {stage!r}.")
+        if self.status(stage) != "closed":
+            return Result(False, NOT_CLOSED, f"Stage {stage!r} is {self.status(stage)}, so it "
+                                             f"cannot be reopened.")
+        position = self._position[stage]
+        sigma = {n: v for n, v in self._sigma.items()
+                 if self._position[self._stage_of[n]] <= position}
+        confirmed = frozenset(s for s in self._confirmed if self._position[s] < position)
+        return self._change(sigma, confirmed, stage)
 
     def confirm(self, stage):
         """Mark the active stage as confirmed.
 
-        Only a stage with the require-confirm policy whose variables all have values can be
-        confirmed.
+        Only a stage whose variables all have values can be confirmed, and only if it has the
+        require-confirm policy or is the reopened stage. Confirming the reopened stage lets the
+        pipeline walk go on; the confirmation is recorded only for require-confirm.
 
         Parameters
         ----------
@@ -336,13 +391,15 @@ class Session:
             return Result(False, UNKNOWN, f"The pipeline has no stage named {stage!r}.")
         if stage != self.active:
             return Result(False, NOT_ACTIVE, f"Stage {stage!r} is not the active stage.")
-        if "require-confirm" not in self._stages[stage].policy:
+        required = "require-confirm" in self._stages[stage].policy
+        if not required and stage != self._reopened:
             return Result(False, NOT_WAITING, f"Stage {stage!r} does not need a confirmation.")
         missing = [n for n in self._stages[stage].variables if n not in self.configuration]
         if missing:
             return Result(False, NOT_WAITING, f"Stage {stage!r} has variables without values: "
                                               f"{', '.join(missing)}.")
-        return self._change(self._sigma, self._confirmed | {stage})
+        confirmed = self._confirmed | {stage} if required else self._confirmed
+        return self._change(self._sigma, confirmed, None)
 
     def apply_defaults(self, stage):
         """Set each unassigned variable of the active stage that has a default to it, if valid.
@@ -370,7 +427,7 @@ class Session:
                 applied[name] = sigma[name] = default
             else:
                 left.append(name)
-        result = self._change(sigma, self._confirmed)
+        result = self._change(sigma, self._confirmed, self._hold(sigma))
         if result and left:
             return Result(True, message=f"Defaults not applied, since they are not valid or not "
                                         f"decided: {', '.join(left)}.")
@@ -457,6 +514,39 @@ class Session:
 
     # Transitions: helpers
 
+    def _refusal(self, name, value):
+        """Return the refusal that assign gives for a value of a variable, or None if the
+        value is valid. The stage of the variable is not checked, and neither is settling, so
+        assign can still be refused as undecided when settling meets a guard that the solver
+        does not decide.
+
+        The views use it to check a value before they change the state.
+        """
+        variable = self.spec.variable(name)
+        problem, shown = _value_problem(variable, value), _shown(variable, value)
+        if problem:
+            return Result(False, NOT_A_VALUE, f"{name} cannot be {shown}: {problem}.")
+        assumed = self.assumptions(name)
+        answer = self.engine.valid(assumed, name, value)
+        if answer is None:
+            return Result(False, UNDECIDED, f"The solver did not decide whether {name} can be "
+                                            f"{shown}.")
+        if not answer:
+            return Result(False, INVALID, f"{name} cannot be {shown}.",
+                          self.engine.explain(assumed, name, value))
+        return None
+
+    def _hold(self, sigma):
+        """Return the reopened stage if new choices leave the user's choices in it as they
+        are, and None otherwise, i.e., when the hold ends."""
+        stage = self._reopened
+        if stage is None:
+            return None
+        names = self._stages[stage].variables
+        new = {n: sigma[n] for n in names if n in sigma}
+        old = {n: self._sigma[n] for n in names if n in self._sigma}
+        return stage if new == old else None
+
     def _check_active_variable(self, name):
         """Return a refusal if the variable is unknown or not in the active stage, else None."""
         try:
@@ -468,8 +558,9 @@ class Session:
                                              f"({self.active!r}).")
         return None
 
-    def _change(self, sigma, confirmed):
-        """Settle new choices. If settling succeeds, keep them and notify the callbacks.
+    def _change(self, sigma, confirmed, reopened):
+        """Settle new choices, confirmations and reopened stage. If settling succeeds, keep
+        them and notify the callbacks.
 
         If a guard cannot be decided, the choices stay as they were and the transition is
         refused as undecided. This is the only method that changes the state, so it raises
@@ -480,23 +571,31 @@ class Session:
                                "its callbacks.")
         sigma = MappingProxyType(dict(sigma))
         try:
-            settled = self._settle(sigma, confirmed)
+            settled = self._settle(sigma, confirmed, reopened)
         except GuardError as error:
             return Result(False, UNDECIDED, str(error))
-        self._sigma, self._confirmed, self._settled = sigma, confirmed, settled
-        self._notifying = True
+        self._sigma, self._confirmed, self._reopened = sigma, confirmed, reopened
+        self._settled = settled
+        self._notifying, errors = True, []
         try:
             for callback in list(self._callbacks):
-                callback(self)
+                try:
+                    callback(self)
+                except Exception as error:
+                    # The state has changed, so the other callbacks still get the event
+                    errors.append(error)
         finally:
             self._notifying = False
+        if errors:
+            raise errors[0]
         return Result(True)
 
     # Settling
 
-    def _settle(self, sigma, confirmed):
-        """Return what settling derives from the user's choices and confirmations."""
-        settling = _SettlingState(sigma, confirmed)
+    def _settle(self, sigma, confirmed, reopened):
+        """Return what settling derives from the user's choices, confirmations and reopened
+        stage."""
+        settling = _SettlingState(sigma, confirmed, reopened)
         self._visit(self.spec.pipeline, settling)
         configuration = {**settling.known, **settling.current}
         # The end step reads the closed stages only, not the active one
@@ -518,8 +617,8 @@ class Session:
             if isinstance(node, Stage):
                 values = self._apply_policies(node, settling.sigma, settling.known)
                 missing = [n for n in node.variables if n not in values]
-                if missing or ("require-confirm" in node.policy
-                               and node.name not in settling.confirmed):
+                if missing or node.name == settling.reopened or (
+                        "require-confirm" in node.policy and node.name not in settling.confirmed):
                     settling.status[node.name] = "active"
                     settling.current.update(values)
                     return node.name
@@ -694,14 +793,15 @@ class _SettlingState:
     """The state of one settling during its pipeline walk. Discarded after it.
 
     It consists of:
-     - sigma and confirmed: the user's choices and confirmations being settled.
+     - sigma, confirmed and reopened: the user's choices, confirmations and reopened stage
+       being settled.
      - known: the values of the closed stages and those set for skipped stages so far.
      - current: the values of the active stage.
      - status: the status of each stage reached or skipped so far.
     """
 
-    def __init__(self, sigma, confirmed):
-        self.sigma, self.confirmed = sigma, confirmed
+    def __init__(self, sigma, confirmed, reopened):
+        self.sigma, self.confirmed, self.reopened = sigma, confirmed, reopened
         self.known, self.current, self.status = {}, {}, {}
 
 
@@ -711,9 +811,18 @@ def _value_problem(variable, value):
         return "None is not a value"
     if isinstance(variable, NumericVar):
         return _number_problem(variable.type, value)
-    if isinstance(variable, (OneOfVar, SomeOfVar, BoolVar)):
-        return variable._value_problem(value)
-    return None
+    return variable._value_problem(value)
+
+
+def _shown(variable, value):
+    """Return a value as a message shows it: its repr, except that a set of a SomeOfVar lists
+    its elements in the order of the variable's values, then any others. So the text does not
+    depend on the order in which a frozenset keeps its elements."""
+    if isinstance(variable, SomeOfVar) and isinstance(value, frozenset):
+        known = [v for v in variable.values if v in value]
+        others = sorted((v for v in value if v not in variable.values), key=repr)
+        return "{" + ", ".join(repr(v) for v in known + others) + "}"
+    return repr(value)
 
 
 def _literal(variable, value):

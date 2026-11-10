@@ -6,7 +6,8 @@ A spec is plain data consisting of:
     - SomeOfVar: takes any subset of a fixed list of strings, integers or reals.
     - NumericVar: an integer or a real with optional bounds (its type is "int" or "real").
     - BoolVar: true or false.
-    - ExternalVar: a free-form value, such as a path, that the solver does not see.
+    - ExternalVar: a free-form value, such as a path, that the solver does not see. It may be
+      declared word-only, i.e., a single word of letters, digits, underscores and slashes.
    A variable of any kind can declare a default value and a label, i.e., a descriptive name.
  - constraints, i.e., named formulas over the variables, each with an associated error message.
  - tables, i.e., named lists of value combinations that are allowed together.
@@ -105,6 +106,7 @@ session.
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import FrozenInstanceError, dataclass, field
 from fractions import Fraction
 from types import MappingProxyType
@@ -188,10 +190,11 @@ class _Constant:
         object.__setattr__(self, "ctx", constant.ctx)
         z3.Z3_inc_ref(self.ctx.ref(), self.ast)
 
-    def __del__(self):
+    # The release is bound here, since z3's module may be gone when Python exits
+    def __del__(self, _release=z3.AstRef.__del__):
         # A variable whose checks failed has no constant to release
         if getattr(self, "ast", None) is not None:
-            z3.AstRef.__del__(self)
+            _release(self)
 
     # A variable cannot be changed, so a copy is the variable itself. Without these, z3's own
     # copy methods would return a bare z3 constant, or fail.
@@ -366,12 +369,20 @@ class SomeOfVar(_Constant, Var, z3.ArrayRef):
     def _declared(self, value):
         return frozenset(_value_of(self, _exact(e)) for e in value)
 
-    def _parse(self, text):
+    def parse(self, text):
         """Return the values that a text names, and the parts of the text that name no value.
 
         The text is the elements joined by the separator. Each part is the text of a value,
         str(value), exactly: for an integer value 4, "4" names it, and " 4" or "4.0" do not.
+        Empty parts are ignored, so the empty text names the empty set.
+
+        Parameters
+        ----------
+        text : str
+            The text, for a SomeOfVar with a separator.
         """
+        if self.separator is None:
+            raise ValueError(f"{self._describe()} has no separator, so its value has no text.")
         by_text = {str(v): v for v in self.values}
         values, unknown = set(), []
         for part in text.split(self.separator):
@@ -456,8 +467,21 @@ class BoolVar(_Constant, Var, z3.BoolRef):
 class ExternalVar(Var):
     """A free-form value that the solver does not see, such as a path or a name.
 
-    It is not a z3 constant and never appears in a formula.
+    It is not a z3 constant and never appears in a formula. A word-only ExternalVar takes only
+    a single word of letters, digits, underscores and slashes, e.g., a name used in file names.
     """
+
+    word_only: bool = field(default=False, kw_only=True)
+
+    def _check_kind(self):
+        if not isinstance(self.word_only, bool):
+            raise TypeError(f"The word_only field of {self._describe()} must be True or False.")
+
+    def _value_problem(self, value):
+        if self.word_only and not (isinstance(value, str)
+                                   and re.fullmatch(r"[A-Za-z0-9_/]+", value)):
+            return f"{value!r} is not a single word of letters, digits, underscores and slashes"
+        return None
 
 
 # Formulas
@@ -1017,7 +1041,7 @@ class Spec:
             for atom in parents.get(constant.get_id(), []):
                 literal = _compared_literal(atom, constant)
                 if isinstance(literal, str):
-                    values, unknown = variable._parse(literal)
+                    values, unknown = variable.parse(literal)
                     equal = z3.BoolVal(False) if unknown else _subset_is(variable, values)
                     is_equality = atom.decl().kind() == z3.Z3_OP_EQ
                     replacements.append((atom, equal if is_equality else z3.Not(equal)))
@@ -1105,7 +1129,7 @@ class Spec:
                             f"text can appear only in an equality with a literal, such as "
                             f"{name} == \"a{variable.separator}b\"."
                         )
-                    unknown = variable._parse(literal)[1]
+                    unknown = variable.parse(literal)[1]
                 elif isinstance(variable, SomeOfVar):
                     has = _has_parts(parent)
                     if has is None:

@@ -12,8 +12,8 @@ import z3
 from z3 import And, Implies, Not, Or
 
 from ProConPy.kernel.engine import Engine
-from ProConPy.kernel.session import (INVALID, NOT_A_VALUE, NOT_ACTIVE, NOT_WAITING, UNDECIDED,
-                                     UNKNOWN, Session)
+from ProConPy.kernel.session import (INVALID, NOT_A_VALUE, NOT_ACTIVE, NOT_CLOSED, NOT_WAITING,
+                                     UNDECIDED, UNKNOWN, Session)
 from ProConPy.kernel.spec import (BoolVar, Choice, Constraint, ExternalVar, Has, In, NumericVar,
                                   OneOfVar, SomeOfVar, Spec, SpecError, Stage, Table, When,
                                   stages)
@@ -304,6 +304,69 @@ def test_value_set_by_skip_if_implied_goes_with_its_source():
     assert "scheme" not in session.configuration
 
 
+def test_reopen_keeps_the_values_of_the_stage():
+    """Reopening a closed stage keeps its values and unsets the stages after it. The stage
+    stays active, although its variables have values, until the user changes one of them or
+    confirms it; its policies do not close it. Only a closed stage can be reopened."""
+    mode, physics = OneOfVar("mode", ("simple", "detailed")), OneOfVar("physics", ("a", "b"))
+    steps, out = NumericVar("steps", "int", 1, 10), OneOfVar("out", ("x", "y"))
+    session = start(Spec([mode, physics, steps, out],
+                         [Constraint("b is detailed", Implies(physics == "b", mode == "detailed"),
+                                     "")], [],
+                         [Stage("Model", ["mode", "physics"], "skip-if-implied"),
+                          Stage("Run", ["steps"], "require-confirm"), Stage("Out", ["out"])]))
+    # With simple mode, physics is implied, so the policy closes Model
+    assert session.assign("mode", "simple") and session.active == "Run"
+    assert session.reopen("Run").reason == session.reopen("Out").reason == NOT_CLOSED
+    assert session.assign("steps", 5) and session.confirm("Run") and session.assign("out", "x")
+    assert session.reopen("Run") and session.active == "Run" and session.reopened == "Run"
+    assert session.choices == {"mode": "simple", "steps": 5} and session.confirmed == frozenset()
+    assert session.confirm("Run") and session.active == "Out" and session.reopened is None
+    # The policy sets physics again, but Model stays active
+    assert session.reopen("Model") and session.choices == {"mode": "simple"}
+    assert session.active == "Model" and session.configuration["physics"] == "a"
+    assert session.revert("Run") and session.reopened == "Model"
+    # A change ends the hold: physics is no longer implied, so Model waits for it
+    assert session.assign("mode", "detailed") and session.reopened is None
+    assert session.active == "Model" and session.assign("physics", "b") and session.active == "Run"
+    # Confirming a reopened stage without require-confirm records no confirmation
+    assert session.reopen("Model") and session.confirm("Model") and session.active == "Run"
+    assert session.confirmed == frozenset() and session.choices == {"mode": "detailed",
+                                                                   "physics": "b"}
+    assert session.reopen("Model") and session.revert("Model") and session.reopened is None
+    assert session.choices == {}
+
+
+def test_the_hold_of_a_reopened_stage_ends_when_its_choices_change():
+    """The hold ends when the user's choices in the stage change: another value, a choice
+    cleared, or a default applied, even one equal to the value a policy set. An assign of the
+    same value, or a clear of a value a policy set, keeps it. Reopening another stage moves it,
+    and reverting to an earlier stage ends it."""
+    first, mode = OneOfVar("first", ("p", "q")), OneOfVar("mode", ("simple", "detailed"))
+    physics = OneOfVar("physics", ("a", "b"), default="a")
+    spec = Spec([first, mode, physics],
+                [Constraint("b is detailed", Implies(physics == "b", mode == "detailed"), "")], [],
+                [Stage("First", ["first"]), Stage("Model", ["mode", "physics"], "skip-if-implied")])
+
+    def reopened():
+        session = start(spec)
+        assert session.assign("first", "p") and session.assign("mode", "simple")
+        assert session.reopen("Model") and session.reopened == "Model"
+        return session
+
+    session = reopened()
+    assert session.clear("physics") and session.assign("mode", "simple")
+    assert session.reopened == "Model" and session.active == "Model"
+    assert session.apply_defaults("Model") and session.reopened is None and session.active is None
+    assert session.choices == {"first": "p", "mode": "simple", "physics": "a"}
+    session = reopened()
+    assert session.clear("mode") and session.reopened is None and session.active == "Model"
+    session = reopened()
+    assert session.reopen("First") and session.reopened == "First"
+    session = reopened()
+    assert session.revert("First") and session.reopened is None and session.choices == {}
+
+
 def test_apply_defaults():
     """Applying defaults is the user's action on the active stage. Each valid default becomes a
     user choice, and one that is not valid is left unset and named. An applied default of an
@@ -589,7 +652,8 @@ def check_state(session, counts):
         counts["undecided"] += None in answers and True not in answers
         assert True in answers or None in answers, ("dead end", stage.name, name)
     if not unassigned:
-        assert "require-confirm" in stage.policy and stage.name not in session.confirmed
+        assert session.reopened == stage.name or (
+            "require-confirm" in stage.policy and stage.name not in session.confirmed)
 
 
 def step(session, rng, counts):
@@ -598,12 +662,16 @@ def step(session, rng, counts):
     values the query assumed."""
     stage, roll = active_stage(session), rng.random()
     if stage is None or roll < 0.08:
-        result = session.revert(rng.choice(stages(session.spec.pipeline)).name)
+        target = rng.choice(stages(session.spec.pipeline)).name
+        if session.status(target) == "closed" and rng.random() < 0.5:
+            result = session.reopen(target)
+        else:
+            result = session.revert(target)
         assert result or result.reason == UNDECIDED, result
     elif roll < 0.16:
-        result = session.confirm(stage.name)
-        waiting = "require-confirm" in stage.policy and all(
+        waiting = ("require-confirm" in stage.policy or session.reopened == stage.name) and all(
             n in session.configuration for n in stage.variables)
+        result = session.confirm(stage.name)
         assert bool(result) == waiting or result.reason == UNDECIDED, result
     elif roll < 0.21:
         result = session.apply_defaults(stage.name)

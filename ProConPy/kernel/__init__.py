@@ -13,5 +13,5 @@ Modules, in dependency order:
     _encoding the theory rewritten for the solver (private, used by the engine)
     engine    queries on (Phi, sigma)
     session   sigma, the transitions, the pipeline walk, startup checks
-    views     views of a session for the widgets and external clients
+    views     what frontends and scripts see of a session
 """

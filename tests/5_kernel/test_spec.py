@@ -722,7 +722,21 @@ def test_text_of_numbers():
         flat([tiles], [Constraint("C", text == "1, 5, 7", "m")])
     # Each part is the text of a value exactly
     for other in ["1,4", " 1, 4", "1, +4", "1.0, 4", "1, 4/1"]:
-        assert tiles._parse(other)[1], other
+        assert tiles.parse(other)[1], other
+
+
+def test_word_only_external_var_and_text_without_separator():
+    """A word-only ExternalVar takes a single word of letters, digits, underscores and slashes,
+    also as its default. The value of a SomeOfVar without a separator has no text."""
+    name = ExternalVar("name", word_only=True, default="grid_1/a")
+    assert name.default == "grid_1/a" and name._value_problem("a b") is not None
+    assert ExternalVar("path")._value_problem("a b") is None
+    with pytest.raises(SpecError, match="'a b' is not a single word"):
+        ExternalVar("name", word_only=True, default="a b")
+    with pytest.raises(TypeError, match="True or False"):
+        ExternalVar("name", word_only="yes")
+    with pytest.raises(ValueError, match="has no separator"):
+        SomeOfVar("s", ("a", "b")).parse("a")
 
 
 def test_values_are_stored_as_declared():
