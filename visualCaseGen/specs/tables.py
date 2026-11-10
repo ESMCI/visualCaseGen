@@ -1,0 +1,360 @@
+"""The CESM tables, i.e., what CIME's catalogs allow, as kernel tables and constraints.
+
+The tables consist of:
+ - T1, the components: the physics of each model, the physics that allow each option, and
+   the start times of a custom compset.
+ - T2, the compset catalog: one row per compset alias.
+ - T3, the compset filters: the supported compsets, the model filters and the supported grids.
+ - T4, the resolutions: which compsets each resolution is compatible with, and the grids it
+   gives, as CIME resolves them.
+ - T5, the custom grids: the component grids a custom grid can use, and the grids that CIME
+   then resolves.
+Each table and constraint gives, in its provenance, the files its rows come from.
+
+CIME resolves a resolution for a compset in three steps:
+ - the default-grid rules are read in order, and for each grid the last rule whose regex
+   matches the compset long name gives a value.
+ - the resolution's explicit grids replace those values, except where a rule gave "null".
+ - a grid with no value is "null", and the mask grid is the ocean grid unless the resolution
+   gives one.
+A custom grid is resolved the same way, as a resolution whose explicit grids are the ones the
+user chose.
+"""
+
+import collections
+
+import z3
+
+from ProConPy.kernel.spec import Constraint, Has, In, OneOfVar, Table
+from visualCaseGen.specs.catalog import blank_wins, first_holding, resolved, search
+from visualCaseGen.specs.cime_catalog import CLASSES, NULL, physics_text
+from visualCaseGen.specs.variables import GRID_VARIABLES, NONE
+
+
+def same_value(x, y):
+    """Return the formula that two OneOfVars take the same value.
+
+    It is the Or, over the values they share, of both taking that value, e.g., Or(And(x == "a",
+    y == "a"), And(x == "b", y == "b")). It means x == y, written so that the encoding needs no
+    case for each pair of values.
+    """
+    if not (isinstance(x, OneOfVar) and isinstance(y, OneOfVar)):
+        raise TypeError(f"same_value needs two OneOfVars, not {x!r} and {y!r}.")
+    shared = [v for v in x.values if v in set(y.values)]
+    return z3.Or([z3.And(x == v, y == v) for v in shared]) if shared else z3.BoolVal(False)
+
+
+def long_name_parts(variables):
+    """Return the parts of a compset long name, for the catalog compiler.
+
+    The long name is the start time, then for each class its physics and one part per option,
+    in the order of the option variable's values. An option part writes "%" and the option
+    when the option is chosen, and nothing otherwise. The option "(none)" writes nothing.
+    """
+    parts = [[(t, variables["INITTIME"] == t) for t in variables["INITTIME"].values]]
+    for c in CLASSES:
+        physics = variables[f"COMP_{c}_PHYS"]
+        parts.append([("_" + physics_text(p), physics == p) for p in physics.values])
+        option = variables[f"COMP_{c}_OPTION"]
+        for o in option.values:
+            if o != NONE:
+                has = Has(option, o)
+                parts.append([("", z3.Not(has)), ("%" + o, has)])
+    return parts
+
+
+class _Builder:
+    """The formulas that the tables share: compiled regexes, default-grid rules and
+    provenance strings, each built once."""
+
+    def __init__(self, catalog, variables):
+        self.catalog, self.v = catalog, variables
+        self.parts = long_name_parts(variables)
+        self._searches, self._provenances = {}, {}
+
+    def search(self, regex):
+        """Return the formula that the compset long name matches a regex."""
+        if regex not in self._searches:
+            self._searches[regex] = search(regex, self.parts)
+        return self._searches[regex]
+
+    def rules(self, grid):
+        """Return the default-grid rules of one of CIME's grid names, as (formula, value)."""
+        return [(self.search(rx), value) for name, rx, value in self.catalog.defaults
+                if name == grid]
+
+    def provenance(self, paths):
+        """Return the provenance of rows read from files."""
+        key = tuple(sorted(set(paths)))
+        if key not in self._provenances:
+            self._provenances[key] = self.catalog.provenance(key)
+        return self._provenances[key]
+
+    def component_files(self, c):
+        """Return the config_component.xml files of the models of a class."""
+        files = self.catalog.component_files
+        return [files[m] for m in self.catalog.models[c] if m in files]
+
+    def compset_files(self):
+        """Return the config_compsets.xml files."""
+        return [s.source for s in self.catalog.compsets]
+
+    def compatible(self, entry):
+        """Return the formula that a compset is compatible with a resolution entry."""
+        conditions = []
+        if entry.compset:
+            conditions.append(self.search(entry.compset))
+        if entry.not_compset:
+            conditions.append(z3.Not(self.search(entry.not_compset)))
+        if not conditions:
+            return z3.BoolVal(True)
+        return conditions[0] if len(conditions) == 1 else z3.And(conditions)
+
+    def grids(self, explicit, mask):
+        """Return, for each grid variable, the formula that it takes the grid that CIME
+        resolves for explicit grids (by CIME's grid name) and a mask grid or None."""
+        v, result = self.v, {}
+        for grid, names in GRID_VARIABLES.items():
+            for name in names:
+                result[name] = resolved(v[name], self.rules(grid), explicit.get(grid), NULL)
+        if mask is not None:
+            result["MASK_GRID"] = v["MASK_GRID"] == mask
+        else:
+            result["MASK_GRID"] = resolved(v["MASK_GRID"], self.rules("ocnice"),
+                                           explicit.get("ocnice"), NULL)
+        return result
+
+
+def _t1(b):
+    """Return the tables and constraints of the components (T1)."""
+    catalog, v = b.catalog, b.v
+    tables, constraints = [], []
+    for c in CLASSES:
+        model, physics, option = v[f"COMP_{c}"], v[f"COMP_{c}_PHYS"], v[f"COMP_{c}_OPTION"]
+        source = b.provenance(b.component_files(c))
+        # The options that only compsets use come from the compset files too
+        catalog_only = {o for p in physics.values
+                        for o in catalog.catalog_only_options.get(p, [])}
+        with_compsets = b.provenance(b.component_files(c) + b.compset_files())
+        tables.append(Table(f"{c} physics", (model.name, physics.name),
+                            [(m, p) for m in model.values for p in catalog.physics.get(m, [])],
+                            provenance=source))
+        allowing = collections.defaultdict(list)
+        for p in physics.values:
+            for o in catalog.options[p] + catalog.catalog_only_options.get(p, []):
+                allowing[o].append(p)
+        # One table per option: the physics that allow it
+        for o in option.values:
+            if o != NONE:
+                tables.append(Table(f"{c} option {o}", (physics.name,),
+                                    [(p,) for p in allowing[o]], guard=Has(option, o),
+                                    provenance=with_compsets if o in catalog_only else source))
+        others = [z3.Not(Has(option, o)) for o in option.values if o != NONE]
+        constraints.append(Constraint(
+            f"{c} options or (none)",
+            z3.And(z3.Or([Has(option, o) for o in option.values]),
+                   z3.Implies(Has(option, NONE), z3.And(others))),
+            f"Choose {NONE} or at least one {c} option, not both.", provenance=source))
+    # A custom compset can use the start times of the catalog compsets
+    tables.append(Table("custom compset start times", ("INITTIME",),
+                        [(t,) for t in catalog.inittimes], guard=v["COMPSET_MODE"] == "Custom",
+                        provenance=b.provenance(b.compset_files())))
+    return tables, constraints
+
+
+def _option_cell(options):
+    """Return the options of a compset component as a table cell."""
+    return frozenset(options) if options else frozenset({NONE})
+
+
+def _t2(b):
+    """Return the compset catalog (T2)."""
+    v = b.v
+    columns = (["COMPSET_ALIAS", "INITTIME"]
+               + [f"COMP_{c}{s}" for s in ("", "_PHYS", "_OPTION") for c in CLASSES])
+    rows = []
+    for s in b.catalog.compsets:
+        rows.append([s.alias, s.inittime] + [s.components[c][0] for c in CLASSES]
+                    + [s.components[c][1] for c in CLASSES]
+                    + [_option_cell(s.components[c][2]) for c in CLASSES])
+    return [Table("compset catalog", columns, rows, guard=v["COMPSET_MODE"] == "Standard",
+                  provenance=b.provenance(b.compset_files()))]
+
+
+def _t3(b):
+    """Return the compset filters (T3)."""
+    catalog, v = b.catalog, b.v
+    source = b.provenance(b.compset_files())
+    standard = v["COMPSET_MODE"] == "Standard"
+    supported = v["SUPPORT_LEVEL"] == "Supported"
+    tables = [Table("supported compsets", ("COMPSET_ALIAS",),
+                    [(s.alias,) for s in catalog.compsets if catalog.supported_grids[s.alias]],
+                    guard=z3.And(standard, supported), provenance=source)]
+    for c in CLASSES:
+        model_filter = v[f"COMP_{c}_FILTER"]
+        rows = []
+        for f in model_filter.values:
+            for s in catalog.compsets:
+                # "none" keeps the compsets with a stub or dead model of the class
+                if f == "none":
+                    keep = "S" + c in s.lname or "X" + c in s.lname
+                else:
+                    keep = f != "any" and f.upper() in s.lname
+                if keep:
+                    rows.append((f, s.alias))
+        tables.append(Table(f"{c} filter", (model_filter.name, "COMPSET_ALIAS"), rows,
+                            guard=z3.And(standard, v["SUPPORT_LEVEL"] == "All",
+                                         model_filter != "any"), provenance=source))
+    aliases = set(v["GRID"].values)
+    rows = [(s.alias, g) for s in catalog.compsets for g in catalog.supported_grids[s.alias]
+            if g in aliases]
+    tables.append(Table("supported grids", ("COMPSET_ALIAS", "GRID"), rows,
+                        guard=z3.And(standard, supported, v["GRID_MODE"] == "Standard"),
+                        provenance=source))
+    return tables
+
+
+def _t4(b):
+    """Return the resolutions (T4) as constraints: one for the compatible compsets and one per
+    grid variable.
+
+    For each resolution, the compsets it is compatible with and the grids it gives are written
+    as formulas over the compset variables. An alias with several entries uses the first entry
+    that is compatible with the compset. The entries that an earlier entry hides are left out.
+    """
+    catalog, v = b.catalog, b.v
+    source = b.provenance([catalog.resolutions_file])
+    standard = v["GRID_MODE"] == "Standard"
+    hidden = {id(e) for e in catalog.unreachable_entries()}
+    by_alias = collections.defaultdict(list)
+    for e in catalog.entries:
+        if id(e) not in hidden:
+            by_alias[e.alias].append(e)
+    compatible, grids = [], collections.defaultdict(list)
+    for alias, entries in by_alias.items():
+        chosen = v["GRID"] == alias
+        conditions = [b.compatible(e) for e in entries]
+        firsts = first_holding(conditions)
+        compatible.append(z3.Implies(z3.And(standard, chosen),
+                                     z3.Or(firsts) if len(firsts) > 1 else firsts[0]))
+        for first, e in zip(firsts, entries):
+            used = z3.And(standard, chosen, first) if len(entries) > 1 \
+                else z3.And(standard, chosen)
+            for name, formula in b.grids(e.grids, e.mask).items():
+                grids[name].append(z3.Implies(used, formula))
+    constraints = [Constraint("resolutions: compatible compsets", z3.And(compatible),
+                              "The resolution is not compatible with the compset.",
+                              provenance=source)]
+    for name, formulas in grids.items():
+        constraints.append(Constraint(f"resolutions: {name}", z3.And(formulas),
+                                      f"The resolution gives another {name}.",
+                                      provenance=source))
+    return constraints
+
+
+def _t5(b):
+    """Return the tables and constraints of the custom grids (T5).
+
+    A custom grid is resolved as a resolution whose explicit grids are the atmosphere, land
+    and ocean grids, and the runoff and wave grids where there is such a component. So a grid
+    is "null" where a default-grid rule gives "null", e.g., the land grid with a stub land,
+    the ice and mask grids are the ocean grid, and the glacier grid follows the default-grid
+    rules. Where a grid is not "null", it is one of the component grids of its table, except
+    in these cases:
+     - a data ocean takes the atmosphere grid.
+     - a land other than clm takes the atmosphere grid.
+     - a wave grid that follows a custom ocean grid takes the ocean grid.
+    """
+    catalog, v = b.catalog, b.v
+    # The component grids, and the default-grid rules and resolutions that constrain them
+    source = b.provenance([catalog.component_grids_file, catalog.resolutions_file])
+    rules_source = b.provenance([catalog.resolutions_file])
+    gui = "visualCaseGen/custom_widget_types/case_creator.py"
+    custom = v["GRID_MODE"] == "Custom"
+    null = {grid: blank_wins(b.rules(grid), NULL) for grid in ("atm", "lnd", "ocnice", "rof",
+                                                               "wav")}
+    tables, constraints = [], []
+
+    def add(name, grid, guard, label):
+        rows, conditions = [], []
+        for domain, d in catalog.domains[grid].items():
+            terms = []
+            if d.compset_constr:
+                terms.append(b.search(d.compset_constr))
+            if d.not_compset_constr and not d.is_default:
+                terms.append(z3.Not(b.search(d.not_compset_constr)))
+            rows.append((domain,))
+            if terms:
+                conditions.append(z3.Implies(v[name] == domain, z3.And(terms)))
+        guard = z3.And([custom, z3.Not(null[grid])] + ([guard] if guard is not None else []))
+        tables.append(Table(f"custom {label} grids", (name,), rows, guard=guard,
+                            provenance=source))
+        if conditions:
+            constraints.append(Constraint(
+                f"custom {label} grids: compatible compsets",
+                z3.Implies(guard, z3.And(conditions)),
+                f"The custom {label} grid is not compatible with the compset.",
+                provenance=source))
+
+    ocean_standard = v["OCN_GRID_MODE"] == "Standard"
+    data_ocean = v["COMP_OCN_PHYS"] == "DOCN"
+    clm = v["COMP_LND"] == "clm"
+    wave_standard = v["WAV_GRID_MODE"] == "Standard"
+    add("ATM_GRID", "atm", None, "atmosphere")
+    add("OCN_GRID", "ocnice", z3.And(ocean_standard, z3.Not(data_ocean)), "ocean")
+    add("LND_GRID", "lnd", clm, "land")
+    add("ROF_GRID", "rof", None, "runoff")
+    add("WAV_GRID", "wav", wave_standard, "wave")
+    nulls = [z3.Implies(null[grid], z3.And([v[name] == NULL for name in GRID_VARIABLES[grid]]))
+             for grid in null]
+    rules = [
+        ("custom grids: null", z3.And(nulls), "A default-grid rule gives this grid as null.",
+         rules_source),
+        ("custom grids: ice and mask", z3.And(same_value(v["ICE_GRID"], v["OCN_GRID"]),
+                                             same_value(v["MASK_GRID"], v["OCN_GRID"])),
+         "The ice and mask grids of a custom grid are the ocean grid.", rules_source),
+        ("custom grids: glacier", b.grids({}, None)["GLC_GRID"],
+         "The glacier grid of a custom grid follows the default-grid rules.", rules_source),
+        ("custom grids: data ocean",
+         z3.Implies(z3.And(ocean_standard, data_ocean, z3.Not(null["ocnice"])),
+                    same_value(v["OCN_GRID"], v["ATM_GRID"])),
+         "A data ocean takes the atmosphere grid.", gui),
+        ("custom grids: land without clm",
+         z3.Implies(z3.And(z3.Not(clm), z3.Not(null["lnd"])),
+                    same_value(v["LND_GRID"], v["ATM_GRID"])),
+         "A land other than clm takes the atmosphere grid.", gui),
+        ("custom grids: wave on the ocean grid",
+         z3.Implies(z3.And(v["WAV_GRID_MODE"] == "Custom Ocean Grid", z3.Not(null["wav"])),
+                    same_value(v["WAV_GRID"], v["OCN_GRID"])),
+         "A wave grid that follows the custom ocean grid takes the ocean grid.", gui),
+        ("custom grids: wave grid mode",
+         z3.If(z3.And(v["COMP_WAV"] == "ww3", v["OCN_GRID_MODE"] == "Create New"),
+               In(v["WAV_GRID_MODE"], ["Custom Ocean Grid", "Standard"]),
+               wave_standard),
+         "A wave grid can follow the ocean grid only for ww3 with a new ocean grid.",
+         "visualCaseGen/specs/grid_options.py"),
+    ]
+    for name, formula, message, provenance in rules:
+        constraints.append(Constraint(name, z3.Implies(custom, formula), message,
+                                      provenance=provenance))
+    return tables, constraints
+
+
+def tables(catalog, variables):
+    """Return the CESM tables T1-T5 and the constraints that go with them.
+
+    Parameters
+    ----------
+    catalog : Catalog
+        CIME's catalogs.
+    variables : dict of str to Var
+        The variables, as variables.variables returns them.
+
+    Returns
+    -------
+    list of Table, and list of Constraint
+    """
+    b = _Builder(catalog, variables)
+    t1, c1 = _t1(b)
+    t5, c5 = _t5(b)
+    return t1 + _t2(b) + _t3(b) + t5, c1 + _t4(b) + c5

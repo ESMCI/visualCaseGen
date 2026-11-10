@@ -90,3 +90,14 @@ jobs:
           pytest tests/5_kernel/test_engine.py --all -m slow
           pytest tests/5_kernel/test_session.py --all -m slow
           pytest tests/5_kernel/test_views.py --all -m slow
+      # The comparison of the CESM tables with CIME on every compset
+      - name: Run slow catalog tests
+        env:
+          CIME_MODEL: "cesm"
+          CIME_DRIVER: "nuopc"
+          CIME_TEST_PLATFORM: ubuntu-latest
+        run: |
+          export SRC_PATH="${GITHUB_WORKSPACE}"
+          cd CESM/visualCaseGen/
+          conda activate visualCaseGen
+          pytest tests/2_integration/test_catalog_compile.py --all -m slow
