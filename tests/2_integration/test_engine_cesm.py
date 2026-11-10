@@ -19,9 +19,9 @@ def test_engine_on_relational_constraints(relational_constraints):
     # dimensions); the solver still decides every option
     names = [v.name for v in variables if not isinstance(v, NumericVar)]
     start = time.perf_counter()
-    rows = engine.rows({}, names)
+    validities = engine.validities({}, names)
     seconds = time.perf_counter() - start
-    assert all(answer is not None for row in rows.values() for answer in row.values())
-    options = sum(len(row) for row in rows.values())
-    print(f"\nEngine built in {built:.2f} s; rows of {len(names)} variables ({options} options) "
-          f"in {seconds:.2f} s")
+    assert all(answer is not None for v in validities.values() for answer in v.values())
+    options = sum(len(v) for v in validities.values())
+    print(f"\nEngine built in {built:.2f} s; validities of {len(names)} variables "
+          f"({options} options) in {seconds:.2f} s")

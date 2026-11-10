@@ -16,7 +16,7 @@ from ProConPy.kernel.spec import (
 )
 
 from test_encoding import model_assignment, random_assignment, random_spec, theory_check
-from test_session import candidates, random_session_spec
+from test_session import REAL_POINTS, candidates, random_session_spec
 
 
 def flat(variables, constraints=(), tables=()):
@@ -417,6 +417,18 @@ def per_option_implied(engine, sigma, name):
     if isinstance(variable, SomeOfVar):
         values = [frozenset(c) for r in range(len(variable.values) + 1)
                   for c in itertools.combinations(variable.values, r)]
+    elif isinstance(variable, NumericVar) and variable.type == "real":
+        # The values of a real cannot be enumerated, so the definition is checked one way only:
+        # a reported value must be valid and leave every other point invalid. When nothing is
+        # reported the variable is skipped: a single valid point does not make it implied
+        # (rate <= 1/2 leaves 0 as the only valid point of REAL_POINTS and infinitely many reals).
+        reported = engine.implied(sigma, [name]).get(name)
+        if reported is None:
+            return "skipped"
+        answers = [engine.valid(sigma, name, v) for v in {*REAL_POINTS, reported}]
+        if None in answers:
+            return "undecided"
+        return reported if sum(answers) == 1 and engine.valid(sigma, name, reported) else None
     elif isinstance(variable, NumericVar):
         values = list(range(variable.lower, variable.upper + 1))
     elif isinstance(variable, BoolVar):
@@ -461,6 +473,8 @@ def implied_agreement(make_spec, specs, per_spec, seed):
                 expected = per_option_implied(engine, sigma, name)
                 if expected == "undecided":
                     undecided += 1
+                    continue
+                if expected == "skipped":
                     continue
                 compared += 1
                 implied += name in answers
