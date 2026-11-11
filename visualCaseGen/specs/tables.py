@@ -28,7 +28,7 @@ import z3
 from ProConPy.kernel.spec import Constraint, Has, In, OneOfVar, Table
 from visualCaseGen.specs.catalog import blank_wins, first_holding, resolved, search
 from visualCaseGen.specs.cime_catalog import CLASSES, NULL, physics_text
-from visualCaseGen.specs.variables import GRID_VARIABLES, NONE
+from visualCaseGen.specs.variables import GRID_VARIABLES, NEW, NONE
 
 
 def same_value(x, y):
@@ -259,17 +259,24 @@ def _t5(b):
     """Return the tables and constraints of the custom grids (T5).
 
     A custom grid is resolved as a resolution whose explicit grids are the atmosphere, land,
-    ocean and runoff grids, the last "null" for a stub runoff, and the wave grid where there is
-    a wave component. So a grid is "null" where a default-grid rule gives "null", e.g., the
-    land grid with a stub land, the ice and mask grids are the ocean grid, and the glacier grid
-    follows the default-grid rules. Where a grid is not "null", it is one of the component grids
-    of its table, except in these cases:
+    ocean and runoff grids, the last "null" for a stub runoff, and the glacier and wave grids
+    where there is a glacier or wave component. So a grid is "null" where a default-grid rule
+    gives "null", e.g., the land grid with a stub land, and the ice and mask grids are the
+    ocean grid. Where a grid is not "null", it is one of the component grids of its table,
+    except in these cases:
      - a data ocean takes the atmosphere grid.
      - a land other than clm takes the atmosphere grid.
      - a wave grid that follows a custom ocean grid takes the ocean grid.
+     - a new ocean grid, i.e., one made in the session, is "(new)". The ice and mask grids, and
+       a wave grid that follows it, are then "(new)" too.
     The first two copy the atmosphere grid that CIME resolves, which is "null" with a stub
     atmosphere, where the case creator copies the grid the user chose. The constraint that
     allows custom grids only with MOM6 or CLM keeps a session from reaching these cases.
+
+    This is the resolution that the case creator must write. The case creator writes no
+    glacier grid yet, so CIME gives a case the glacier grid of the default-grid rules, gris4
+    for a glacier model, whatever GLC_GRID is: a case with gris20, ais8 or ais8:gris4 needs a
+    case creator that writes GLC_GRID.
     """
     catalog, v = b.catalog, b.v
     # The component grids, and the default-grid rules and resolutions that constrain them
@@ -279,20 +286,24 @@ def _t5(b):
     creator = "visualCaseGen/custom_widget_types/case_creator.py"
     custom = v["GRID_MODE"] == "Custom"
     null = {grid: blank_wins(b.rules(grid), NULL) for grid in ("atm", "lnd", "ocnice", "rof",
-                                                               "wav")}
+                                                               "glc", "wav")}
     tables, constraints = [], []
 
-    def add(name, grid, guard, label):
-        rows, conditions = [], []
+    def add(name, grid, guard, label, joined=()):
+        # The compsets that each grid is compatible with
+        terms = {}
         for domain, d in catalog.domains[grid].items():
-            terms = []
+            terms[domain] = []
             if d.compset_constr:
-                terms.append(b.search(d.compset_constr))
+                terms[domain].append(b.search(d.compset_constr))
             if d.not_compset_constr and not d.is_default:
-                terms.append(z3.Not(b.search(d.not_compset_constr)))
-            rows.append((domain,))
-            if terms:
-                conditions.append(z3.Implies(v[name] == domain, z3.And(terms)))
+                terms[domain].append(z3.Not(b.search(d.not_compset_constr)))
+        # A name that joins grids with ":" is compatible where each of them is
+        for grid_name in joined:
+            terms[grid_name] = [t for part in grid_name.split(":") for t in terms[part]]
+        rows = [(grid_name,) for grid_name in terms]
+        conditions = [z3.Implies(v[name] == grid_name, z3.And(t))
+                      for grid_name, t in terms.items() if t]
         guard = z3.And([custom, z3.Not(null[grid])] + ([guard] if guard is not None else []))
         tables.append(Table(f"custom {label} grids", (name,), rows, guard=guard,
                             provenance=source))
@@ -312,6 +323,13 @@ def _t5(b):
     add("OCN_GRID", "ocnice", z3.And(ocean_standard, z3.Not(data_ocean)), "ocean")
     add("LND_GRID", "lnd", clm, "land")
     add("ROF_GRID", "rof", z3.Not(stub_runoff), "runoff")
+    # The glacier grids include the names that join them with ":", one per ice sheet, as the
+    # resolutions write them, e.g., ais8:gris4
+    glacier = catalog.domains["glc"]
+    joined = sorted({e.grids["glc"] for e in catalog.entries
+                     if ":" in e.grids.get("glc", "")
+                     and all(part in glacier for part in e.grids["glc"].split(":"))})
+    add("GLC_GRID", "glc", None, "glacier", joined)
     add("WAV_GRID", "wav", wave_standard, "wave")
     nulls = [z3.Implies(null[grid], z3.And([v[name] == NULL for name in GRID_VARIABLES[grid]]))
              for grid in null]
@@ -321,8 +339,6 @@ def _t5(b):
         ("custom grids: ice and mask", z3.And(same_value(v["ICE_GRID"], v["OCN_GRID"]),
                                              same_value(v["MASK_GRID"], v["OCN_GRID"])),
          "The ice and mask grids of a custom grid are the ocean grid.", rules_source),
-        ("custom grids: glacier", b.grids({}, None)["GLC_GRID"],
-         "The glacier grid of a custom grid follows the default-grid rules.", rules_source),
         ("custom grids: data ocean",
          z3.Implies(z3.And(ocean_standard, data_ocean, z3.Not(null["ocnice"])),
                     same_value(v["OCN_GRID"], v["ATM_GRID"])),
@@ -337,6 +353,9 @@ def _t5(b):
          z3.Implies(z3.And(v["WAV_GRID_MODE"] == "Custom Ocean Grid", z3.Not(null["wav"])),
                     same_value(v["WAV_GRID"], v["OCN_GRID"])),
          "A wave grid that follows the custom ocean grid takes the ocean grid.", creator),
+        ("custom grids: new ocean grid",
+         (v["OCN_GRID_MODE"] == "Create New") == (v["OCN_GRID"] == NEW),
+         "A new ocean grid is the ocean grid made in the session.", creator),
         ("custom grids: wave grid mode",
          z3.If(z3.And(v["COMP_WAV"] == "ww3", v["OCN_GRID_MODE"] == "Create New"),
                In(v["WAV_GRID_MODE"], ["Custom Ocean Grid", "Standard"]),

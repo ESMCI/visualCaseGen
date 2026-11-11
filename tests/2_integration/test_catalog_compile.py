@@ -31,7 +31,7 @@ from visualCaseGen.specs.cime_catalog import (CLASSES, NULL, Catalog, physics_te
 from visualCaseGen.specs.options import set_options
 from visualCaseGen.specs.relational_constraints import get_relational_constraints
 from visualCaseGen.specs.tables import long_name_parts, tables
-from visualCaseGen.specs.variables import NONE, variables
+from visualCaseGen.specs.variables import NEW, NONE, variables
 from test_spec_constraints import compared_literals, declarations
 
 # do not show logger output
@@ -236,15 +236,17 @@ def test_resolutions_match_cime(cesm, every):
     assert mismatches == []
 
 
-def test_custom_grids_match_cime(cesm, every, tmp_path):
-    """A custom grid, written as the case creator writes it, resolves in CIME to the grids
-    that the tables imply."""
-    from CIME.XML.grids import Grids
+def custom_grid_cases(catalog, compsets):
+    """Return the custom grids that a user would choose for compsets, each as (compset, the
+    grids that the case creator must write by CIME's grid name, the grid variables chosen).
 
-    catalog, v = cesm.catalog, cesm.variables
-    engine = Engine(full_spec(cesm, relational=False))
+    The grids are those of the first resolution compatible with the compset. Compsets with a
+    stub atmosphere, with no compatible resolution, or whose written grids would be null are
+    left out. The written grids include the glacier grid, which the case creator does not
+    write yet (see tables._t5).
+    """
     cases = []
-    for compset in every(catalog.compsets):
+    for compset in compsets:
         # With a stub atmosphere, the tables copy the resolved atmosphere grid, null, where the
         # case creator copies the user's choice (see test_custom_grids_need_mom6_or_clm)
         if compset.components["ATM"][0] == "satm":
@@ -260,8 +262,11 @@ def test_custom_grids_match_cime(cesm, every, tmp_path):
         written = {"atm": grids["a"],
                    "lnd": grids["l"] if model["LND"] == "clm" else grids["a"],
                    "ocnice": grids["a"] if physics["OCN"] == "DOCN" else grids["oi"]}
-        # The case creator writes null for a stub runoff, and no wave grid for a stub wave
+        # The case creator writes null for a stub runoff, and no glacier or wave grid for a
+        # stub glacier or wave
         written["rof"] = NULL if model["ROF"] == "srof" else grids["r"]
+        if model["GLC"] != "sglc":
+            written["glc"] = grids["g"]
         if model["WAV"] != "swav":
             written["wav"] = grids["w"]
         if any(grid == NULL for name, grid in written.items()
@@ -274,21 +279,38 @@ def test_custom_grids_match_cime(cesm, every, tmp_path):
             chosen["LND_GRID"] = written["lnd"]
         if model["ROF"] != "srof":
             chosen["ROF_GRID"] = written["rof"]
+        if "glc" in written:
+            chosen["GLC_GRID"] = written["glc"]
         if "wav" in written:
             chosen["WAV_GRID"] = written["wav"]
         cases.append((compset, written, chosen))
-    # A copy of the grid files with one custom resolution per case
+    return cases
+
+
+def custom_grids_in_cime(catalog, cases, directory):
+    """Return CIME's grids object for a copy of the grid files, in a directory, with one
+    resolution per case, named custom_<i>, with the grids of custom_grid_cases."""
+    from CIME.XML.grids import Grids
+
     source = Path(catalog.cime._grids_obj.filename)
     for path in glob.glob(str(source.parent / "*_nuopc.xml")):
-        shutil.copy(path, tmp_path)
-    resolutions = tmp_path / Path(catalog.resolutions_file).name
+        shutil.copy(path, directory)
+    resolutions = Path(directory) / Path(catalog.resolutions_file).name
     tree = ET.parse(resolutions)
     for i, (_, written, _) in enumerate(cases):
         node = ET.SubElement(tree.getroot(), "model_grid", attrib={"alias": f"custom_{i}"})
         for name, grid in written.items():
             ET.SubElement(node, "grid", attrib={"name": name}).text = grid
     tree.write(resolutions)
-    grids_object = Grids(infile=str(tmp_path / source.name), comp_interface="nuopc")
+    return Grids(infile=str(Path(directory) / source.name), comp_interface="nuopc")
+
+
+def test_custom_grids_match_cime(cesm, every, tmp_path):
+    """A custom grid, written as the case creator must write it, glacier grid included,
+    resolves in CIME to the grids that the tables imply."""
+    engine = Engine(full_spec(cesm, relational=False))
+    cases = custom_grid_cases(cesm.catalog, every(cesm.catalog.compsets))
+    grids_object = custom_grids_in_cime(cesm.catalog, cases, tmp_path)
     mismatches = []
     for i, (compset, written, chosen) in enumerate(cases):
         theirs = grid_parts(grids_object._read_config_grids(f"custom_{i}", compset.lname))
@@ -341,17 +363,36 @@ def test_custom_grid_conditions_do_not_depend_on_the_run(cesm):
             assert d.not_compset_constr == sorted_branches(d.not_compset_constr)
 
 
+def test_new_ocean_grid(cesm):
+    """A new ocean grid is "(new)": the ocean grid of a custom grid is "(new)" exactly when
+    the ocean grid mode is Create New."""
+    engine = Engine(full_spec(cesm, relational=False))
+    alias = next(s.alias for s in cesm.catalog.compsets if s.components["OCN"][0] == "mom")
+    sigma = {**STANDARD, "COMPSET_ALIAS": alias, "GRID_MODE": "Custom"}
+    implied = engine.implied({**sigma, "OCN_GRID_MODE": "Create New"}, ["OCN_GRID", "ICE_GRID"])
+    assert implied == {"OCN_GRID": NEW, "ICE_GRID": NEW}, alias
+    assert engine.valid({**sigma, "OCN_GRID_MODE": "Standard"}, "OCN_GRID", NEW) is False
+
+
 def test_two_ice_sheet_compsets_get_their_resolutions(cesm):
     """A grid name that joins component grids with ":" is kept, so the compsets that run both
-    ice sheets have the resolutions that give them ais8:gris4. A custom grid does not, since it
-    gets gris4 from the default-grid rules."""
+    ice sheets have the resolutions that give them ais8:gris4, and a custom grid gives them
+    ais8:gris4 too."""
     require_beta09(cesm)
     engine = Engine(full_spec(cesm))
+    compsets = {s.alias: s for s in cesm.catalog.compsets}
     for alias in TWO_ICE_SHEETS:
         sigma = {**STANDARD, "COMPSET_ALIAS": alias, "GRID_MODE": "Standard"}
         grids = engine.validities(sigma, ["GRID"])["GRID"]
         assert sorted(g for g, valid in grids.items() if valid) == list(AIS8_GRIS4), alias
-        assert engine.valid({**STANDARD, "COMPSET_ALIAS": alias}, "GRID_MODE", "Custom") is False
+        # Custom grids need MOM6 or CLM (see test_custom_grids_need_mom6_or_clm)
+        sigma = {**STANDARD, "COMPSET_ALIAS": alias}
+        models = {c: compsets[alias].components[c][0] for c in ("LND", "OCN")}
+        if models["LND"] != "clm" and models["OCN"] != "mom":
+            assert engine.valid(sigma, "GRID_MODE", "Custom") is False
+        else:
+            implied = engine.implied({**sigma, "GRID_MODE": "Custom"}, ["GLC_GRID"])
+            assert implied == {"GLC_GRID": "ais8:gris4"}, alias
 
 
 def test_encoding_keeps_no_atom(cesm):

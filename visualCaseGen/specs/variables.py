@@ -10,6 +10,8 @@ The variables consist of:
    and the mask grid MASK_GRID.
 COMP_<c>_OPTION includes the value "(none)", which stands for no option. A constraint of the
 tables makes "(none)" exclude every other option and keeps the set from being empty.
+OCN_GRID, ICE_GRID, MASK_GRID and WAV_GRID include the value "(new)", which stands for an ocean
+grid made in the session. Its name is chosen during the session, so it is not a value.
 """
 
 from types import MappingProxyType
@@ -19,6 +21,9 @@ from visualCaseGen.specs.cime_catalog import CLASSES, NULL
 
 #: The option value that stands for no option.
 NONE = "(none)"
+
+#: The grid value that stands for an ocean grid made in the session.
+NEW = "(new)"
 
 #: The grid variables of each of CIME's grid names.
 GRID_VARIABLES = MappingProxyType({
@@ -75,6 +80,9 @@ def variables(catalog, extra_values=None):
         # A custom grid gives a data ocean, and a land other than clm, the atmosphere grid
         if name in ("lnd", "ocnice"):
             items += list(catalog.domains["atm"])
+        # A new ocean grid gives the ice and mask grids, and may give the wave grid
+        if name in ("ocnice", "wav"):
+            items.append(NEW)
         for variable in grid_variables:
             add(variable, items)
     add("MASK_GRID", values["OCN_GRID"] + [e.mask for e in catalog.entries if e.mask])
