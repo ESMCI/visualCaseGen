@@ -71,6 +71,9 @@ The policy of a stage is a set of zero or more of these words (see session):
  - require-confirm: the stage stays active until the user confirms it.
  - skip-if-implied: when each of the stage's remaining variables has exactly one valid value,
    the variables get those values and the stage completes without stopping.
+ - auto-defaults: when the stage becomes active, its variables get their defaults, as if the
+   user applied them. A stage with auto-defaults also has require-confirm, so that it does not
+   close before the user has seen the defaults.
 
 Each declaration checks itself when it is created:
  - OneOfVar and SomeOfVar list at least one value, in a list or tuple, and each value once.
@@ -80,7 +83,7 @@ Each declaration checks itself when it is created:
    not contain it.
  - a default is a value of its variable.
  - a Choice has at least two Whens, a When contains at least one node, and a policy uses only
-   the three words above.
+   the three words above, with auto-defaults only together with require-confirm.
  - every row of a table has one value per column.
 A Spec then checks how the declarations fit together:
  - variable, stage, constraint and table names are unique.
@@ -785,7 +788,7 @@ def _names(names, where):
 
 
 #: The words that a stage policy may contain.
-POLICY_WORDS = frozenset({"require-confirm", "skip-if-implied"})
+POLICY_WORDS = frozenset({"require-confirm", "skip-if-implied", "auto-defaults"})
 
 
 @dataclass(frozen=True)
@@ -812,6 +815,11 @@ class Stage:
             raise SpecError(
                 f"Stage {self.name!r} has unknown policy words {unknown}; "
                 f"expected words from {sorted(POLICY_WORDS)}."
+            )
+        if "auto-defaults" in policy and "require-confirm" not in policy:
+            raise SpecError(
+                f"Stage {self.name!r} has auto-defaults without require-confirm; a stage whose "
+                f"defaults are applied when it becomes active must wait for a confirmation."
             )
         object.__setattr__(self, "variables", variables)
         object.__setattr__(self, "policy", policy)

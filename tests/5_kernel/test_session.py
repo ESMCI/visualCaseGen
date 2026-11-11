@@ -398,6 +398,53 @@ def test_apply_defaults():
     assert session.active == "Tiles" and session.assign("tiles", 1)
 
 
+def test_auto_defaults():
+    """A stage with auto-defaults gets its valid defaults as the user's choices when a
+    transition makes it active, in that transition, and names the ones that are not valid. It
+    waits for a confirmation, so the user can replace a default first. Clearing a default does
+    not bring it back; reverting to the stage, or to an earlier stage, does, also when the
+    earlier stage closes by itself, so that the stage is active before and after."""
+    mode = OneOfVar("mode", ("fast", "exact"))
+    machine = OneOfVar("machine", ("laptop", "cluster"), default="cluster")
+    threads = OneOfVar("threads", (1, 64), default=64)
+    path = ExternalVar("path")
+    constraints = [Constraint("fast is serial", Implies(mode == "fast", threads == 1), "")]
+    run = Stage("Run", ["machine", "threads", "path"], {"auto-defaults", "require-confirm"})
+    spec = Spec([mode, machine, threads, path], constraints, [], [Stage("Mode", ["mode"]), run])
+    session, events = start(spec), []
+    session.observe(lambda s: events.append(dict(s.choices)))
+    result = session.assign("mode", "fast")
+    assert result and "threads" in result.message and session.active == "Run"
+    assert events == [{"mode": "fast", "machine": "cluster"}]
+    # The user replaces a default before confirming
+    assert session.assign("machine", "laptop") and session.active == "Run"
+    assert session.clear("machine") and "machine" not in session.choices
+    assert session.revert("Run") and session.choices == {"mode": "fast", "machine": "cluster"}
+    assert session.assign("threads", 1) and session.assign("path", "/run")
+    assert session.confirm("Run") and session.active is None
+    # Reopening keeps the stage's values; reverting to an earlier stage applies them again
+    # when the stage becomes active
+    assert session.reopen("Run") and session.choices["machine"] == "cluster"
+    assert session.revert("Mode") and session.assign("mode", "exact")
+    assert session.choices == {"mode": "exact", "machine": "cluster", "threads": 64}
+    # An earlier stage that its policy closes: the revert leaves the same stage active
+    only = OneOfVar("only", ("one",))
+    implied = start(Spec([only, machine, path], [], [],
+                         [Stage("Implied", ["only"], {"skip-if-implied"}),
+                          Stage("Run", ["machine", "path"], {"auto-defaults", "require-confirm"}),
+                          Stage("Done", [])]))
+    assert implied.active == "Run" and implied.assign("machine", "laptop")
+    assert implied.revert("Implied") and implied.active == "Run"
+    assert implied.choices == {"machine": "cluster"}
+    # A revert that leaves no stage active applies nothing
+    assert implied.assign("path", "/run") and implied.confirm("Run") and implied.active is None
+    assert implied.revert("Done") and implied.active is None
+    # A first stage with auto-defaults gets them when the session is created
+    first = start(Spec([machine, path], [], [],
+                       [Stage("Run", ["machine", "path"], {"auto-defaults", "require-confirm"})]))
+    assert first.choices == {"machine": "cluster"} and first.active == "Run"
+
+
 def test_settling_does_not_depend_on_the_path(coupled_spec):
     """Two sequences of transitions that reach the same choices give the same settling, and the
     cached result equals settling from scratch."""
@@ -569,6 +616,8 @@ def random_session_spec(rng):
         group, i = names[i:i + size], i + size
         policy = {word for word, p in (("require-confirm", 0.2), ("skip-if-implied", 0.3))
                   if rng.random() < p}
+        if "require-confirm" in policy and rng.random() < 0.5:
+            policy.add("auto-defaults")
         stage = Stage(f"S{j}", group, policy)
         guard_vars = [x for x in asked if not isinstance(by_name[x], (SomeOfVar, ExternalVar))]
         if not guard_vars or rng.random() >= 0.4:
@@ -659,12 +708,14 @@ def check_state(session, counts):
 def step(session, rng, counts):
     """Make one random transition and check what it returns: no value shown as valid is
     refused, and a refused value was shown as invalid, with an explanation that names only
-    values the query assumed."""
-    stage, roll = active_stage(session), rng.random()
+    values the query assumed. A stage with auto-defaults that the transition makes active, or
+    whose variables a revert unsets, has each of its defaults, or the default is not valid."""
+    stage, roll, target = active_stage(session), rng.random(), None
     if stage is None or roll < 0.08:
         target = rng.choice(stages(session.spec.pipeline)).name
         if session.status(target) == "closed" and rng.random() < 0.5:
             result = session.reopen(target)
+            target = None
         else:
             result = session.revert(target)
         assert result or result.reason == UNDECIDED, result
@@ -695,6 +746,20 @@ def step(session, rng, counts):
             assert result.reason == INVALID and shown[value] is False, (result, shown[value])
             assert result.explanation is None or result.explanation.variables <= set(assumed)
     counts["undecided"] += result is not None and not result and result.reason == UNDECIDED
+    entered, order = active_stage(session), [s.name for s in stages(session.spec.pipeline)]
+    # A revert unsets the variables of its target and of the stages after it
+    cleared = target is not None and entered is not None and \
+        order.index(target) <= order.index(entered.name)
+    if (result and entered is not None and "auto-defaults" in entered.policy
+            and session.reopened is None and (entered != stage or cleared)):
+        for name in entered.variables:
+            default = session.spec.variable(name).default
+            if default is None:
+                continue
+            if session.choices.get(name) == default:
+                counts["auto defaults"] += 1
+            else:
+                assert session.valid(name, default) is not True, (entered.name, name)
 
 
 def complete(session, counts):
@@ -724,7 +789,7 @@ def random_interactions(interactions, seed):
     """Run random interactions on random specs and return the counts."""
     rng = random.Random(seed)
     counts = dict(specs=0, rejected=0, interactions=0, refused=0, undecided=0, sessions=0,
-                  completed=0)
+                  completed=0, **{"auto defaults": 0})
     counter, logger = Counter(), logging.getLogger("ProConPy.kernel.engine")
     logger.addHandler(counter)
     try:

@@ -5,8 +5,9 @@ A session owns its spec, engine and the user's choices, and gives views of them
 state, so several sessions can exist in one process.
 
 The session's state is the user's choices (sigma): the values the user has set, including the
-defaults the user applied, a confirmation for each stage with the require-confirm policy, and
-the reopened stage, if any, i.e., a closed stage the user went back to (see reopen below).
+defaults that were applied (see apply_defaults and auto-defaults below), a confirmation for
+each stage with the require-confirm policy, and the reopened stage, if any, i.e., a closed
+stage the user went back to (see reopen below).
 The configuration (sigma-bar) is the user's choices, the values that the skip-if-implied
 policy sets, and the implied values of the variables of skipped stages. It is derived after
 every transition (see Settling below).
@@ -28,6 +29,11 @@ The user's choices change only through six transitions:
  - apply_defaults(stage): set each unassigned variable of the active stage that has a default
    to that default, if it is valid. The defaults are checked one at a time, in the order of the
    variables, as assign would check them. The values become the user's choices.
+A transition that makes a stage with the auto-defaults policy the active stage, i.e., the stage
+was not active before it, or the transition reverts to it or to an earlier stage, which unsets
+its variables, also applies the stage's defaults as apply_defaults does, in the same
+transition. So does creating the session, if the first active stage has auto-defaults. A
+reopened stage keeps its values, so reopening applies no defaults.
 To change a variable of an earlier stage, the user reopens that stage first, or reverts to it,
 which also unsets the stage's own variables. Since assign accepts only values the engine shows
 as valid, the theory and the user's choices always remain satisfiable together.
@@ -53,6 +59,10 @@ Stage policies:
  - skip-if-implied: if each unassigned variable of the stage is implied, set it to its implied
    value, so that the pipeline walk does not stop at the stage. Without this policy, the user
    accepts an implied value by assigning it.
+ - auto-defaults: apply the stage's defaults when it becomes active (see above). The values are
+   the user's choices, not derived ones, so settling does not apply this policy. The stage
+   also has require-confirm, so it stays active until the user, having seen the defaults,
+   confirms it.
 
 Settling:
 After every transition, the session settles, i.e., it derives the configuration from the user's
@@ -179,7 +189,8 @@ class Session:
     pipeline walk."""
 
     def __init__(self, spec, engine=None, check_timeout_ms=CHECK_TIMEOUT_MS):
-        """Check the pipeline and settle the empty choices.
+        """Check the pipeline and settle the empty choices, applying the defaults of the active
+        stage if it has the auto-defaults policy.
 
         Raise SpecError if a startup check fails or is not decided, and GuardError if settling
         the empty choices meets a guard that it cannot decide.
@@ -207,9 +218,11 @@ class Session:
         self._check_timeout_ms = check_timeout_ms
         self._check_pipeline()
         # The state, and the result of settling it
-        self._sigma, self._confirmed, self._reopened = MappingProxyType({}), frozenset(), None
+        self._confirmed, self._reopened = frozenset(), None
         self._callbacks, self._notifying = [], False
-        self._settled = self._settle(self._sigma, self._confirmed, self._reopened)
+        # Defaults that are not valid are left unset, with no result to name them in
+        self._sigma, self._settled, _ = self._settle_entering({}, self._confirmed, self._reopened,
+                                                             None, None)
 
     # The state and what is derived from it
 
@@ -236,8 +249,7 @@ class Session:
     @property
     def active(self):
         """Return the name of the active stage, or None when no stage is open."""
-        return next((name for name, status in self._settled.status.items()
-                     if status == "active"), None)
+        return _active(self._settled)
 
     def status(self, stage):
         """Return the status of a stage: "closed", "active", "skipped" or "not reached".
@@ -350,7 +362,7 @@ class Session:
         reopened = self._reopened
         if reopened is not None and self._position[reopened] >= position:
             reopened = None
-        return self._change(sigma, confirmed, reopened)
+        return self._change(sigma, confirmed, reopened, reverted=stage)
 
     def reopen(self, stage):
         """Go back to a closed stage and keep its values.
@@ -418,20 +430,8 @@ class Session:
             return Result(False, UNKNOWN, f"The pipeline has no stage named {stage!r}.")
         if stage != self.active:
             return Result(False, NOT_ACTIVE, f"Stage {stage!r} is not the active stage.")
-        sigma, applied, left = dict(self._sigma), {}, []
-        for name in self._stages[stage].variables:
-            default = self.spec.variable(name).default
-            if name in sigma or default is None:
-                continue
-            if self.engine.valid({**self.assumptions(name), **applied}, name, default) is True:
-                applied[name] = sigma[name] = default
-            else:
-                left.append(name)
-        result = self._change(sigma, self._confirmed, self._hold(sigma))
-        if result and left:
-            return Result(True, message=f"Defaults not applied, since they are not valid or not "
-                                        f"decided: {', '.join(left)}.")
-        return result
+        sigma, left = self._defaults(stage, self._sigma, self._settled)
+        return self._change(sigma, self._confirmed, self._hold(sigma), left=left)
 
     # Queries for the views
 
@@ -449,16 +449,7 @@ class Session:
             The name of the variable.
         """
         self.spec.variable(name)
-        settled = self._settled
-        stage = self._stage_of.get(name)
-        position = self._position[stage] if stage is not None else len(self._order)
-        assumed = {n: settled.configuration[n] for before in self._order[:position]
-                   if settled.status[before.name] != "skipped"
-                   for n in before.variables if n in settled.configuration}
-        if stage is not None:
-            assumed.update((n, self._sigma[n]) for n in self._stages[stage].variables
-                           if n in self._sigma)
-        return assumed
+        return self._assumed(self._settled, self._sigma, name)
 
     def valid(self, name, value):
         """Return True if a variable can take a value, False if it cannot, and None if the
@@ -558,22 +549,37 @@ class Session:
                                              f"({self.active!r}).")
         return None
 
-    def _change(self, sigma, confirmed, reopened):
-        """Settle new choices, confirmations and reopened stage. If settling succeeds, keep
-        them and notify the callbacks.
+    def _change(self, sigma, confirmed, reopened, reverted=None, left=()):
+        """Settle new choices, confirmations and reopened stage, applying the defaults of a
+        stage with the auto-defaults policy that the transition makes active. If settling
+        succeeds, keep them and notify the callbacks.
 
         If a guard cannot be decided, the choices stay as they were and the transition is
         refused as undecided. This is the only method that changes the state, so it raises
         RuntimeError if a callback starts a transition: no transition runs inside another.
+
+        Parameters
+        ----------
+        sigma : mapping
+            The new choices.
+        confirmed : frozenset of str
+            The new confirmations.
+        reopened : str or None
+            The new reopened stage.
+        reverted : str or None
+            The stage that the transition reverts to, if it is a revert.
+        left : sequence of str
+            The variables whose defaults the transition did not apply, to name in the result.
         """
         if self._notifying:
             raise RuntimeError("A transition cannot change the state while the session notifies "
                                "its callbacks.")
-        sigma = MappingProxyType(dict(sigma))
         try:
-            settled = self._settle(sigma, confirmed, reopened)
+            sigma, settled, entered_left = self._settle_entering(sigma, confirmed, reopened,
+                                                                 self.active, reverted)
         except GuardError as error:
             return Result(False, UNDECIDED, str(error))
+        left = [*left, *entered_left]
         self._sigma, self._confirmed, self._reopened = sigma, confirmed, reopened
         self._settled = settled
         self._notifying, errors = True, []
@@ -588,7 +594,84 @@ class Session:
             self._notifying = False
         if errors:
             raise errors[0]
+        if left:
+            return Result(True, message=f"Defaults not applied, since they are not valid or not "
+                                        f"decided: {', '.join(left)}.")
         return Result(True)
+
+    def _settle_entering(self, sigma, confirmed, reopened, before, reverted):
+        """Return the choices, what settling derives from them, and the variables whose
+        defaults were not applied, after applying the defaults of the active stage if the
+        transition makes it active and it has the auto-defaults policy. A revert to the stage or
+        to an earlier stage makes it active anew, since it unsets the stage's variables.
+
+        Parameters
+        ----------
+        sigma : mapping
+            The new choices.
+        confirmed : frozenset of str
+            The new confirmations.
+        reopened : str or None
+            The new reopened stage.
+        before : str or None
+            The active stage before the transition.
+        reverted : str or None
+            The stage that the transition reverts to, if it is a revert.
+        """
+        sigma = MappingProxyType(dict(sigma))
+        settled = self._settle(sigma, confirmed, reopened)
+        active = _active(settled)
+        if (active is None or active == reopened
+                or "auto-defaults" not in self._stages[active].policy):
+            return sigma, settled, []
+        cleared = reverted is not None and self._position[reverted] <= self._position[active]
+        if active == before and not cleared:
+            return sigma, settled, []
+        new, left = self._defaults(active, sigma, settled)
+        if new == sigma:
+            return sigma, settled, left
+        # The stage has require-confirm, so it stays the active stage
+        new = MappingProxyType(new)
+        return new, self._settle(new, confirmed, reopened), left
+
+    def _defaults(self, stage, sigma, settled):
+        """Return the choices with the valid defaults of a stage applied, and the variables
+        whose defaults are not valid or not decided.
+
+        Each default is checked as assign would check it, given the defaults applied before
+        it.
+
+        Parameters
+        ----------
+        stage : str
+            The name of the stage, the active stage of settled.
+        sigma : mapping
+            The choices.
+        settled : Settled
+            What settling derives from the choices.
+        """
+        sigma, left = dict(sigma), []
+        for name in self._stages[stage].variables:
+            default = self.spec.variable(name).default
+            if name in sigma or default is None:
+                continue
+            if self.engine.valid(self._assumed(settled, sigma, name), name, default) is True:
+                sigma[name] = default
+            else:
+                left.append(name)
+        return sigma, left
+
+    def _assumed(self, settled, sigma, name):
+        """Return the values that a query about a variable assumes, given choices and what
+        settling derives from them (see assumptions)."""
+        stage = self._stage_of.get(name)
+        position = self._position[stage] if stage is not None else len(self._order)
+        assumed = {n: settled.configuration[n] for before in self._order[:position]
+                   if settled.status[before.name] != "skipped"
+                   for n in before.variables if n in settled.configuration}
+        if stage is not None:
+            assumed.update((n, sigma[n]) for n in self._stages[stage].variables if n in sigma)
+        return assumed
 
     # Settling
 
@@ -823,6 +906,11 @@ def _shown(variable, value):
         others = sorted((v for v in value if v not in variable.values), key=repr)
         return "{" + ", ".join(repr(v) for v in known + others) + "}"
     return repr(value)
+
+
+def _active(settled):
+    """Return the name of the active stage of a settling, or None when no stage is open."""
+    return next((name for name, status in settled.status.items() if status == "active"), None)
 
 
 def _literal(variable, value):

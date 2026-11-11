@@ -296,7 +296,10 @@ DECLARATION_ERRORS = [
          r"unknown policy words \['confirm'\]", "unknown policy word"),
     case(lambda: Stage("S", ("x",), {"apply-defaults"}), SpecError,
          r"unknown policy words \['apply-defaults'\]; expected words from "
-         r"\['require-confirm', 'skip-if-implied'\]", "defaults are not a policy"),
+         r"\['auto-defaults', 'require-confirm', 'skip-if-implied'\]",
+         "apply-defaults is not a policy"),
+    case(lambda: Stage("S", ("x",), {"auto-defaults"}), SpecError,
+         "Stage 'S' has auto-defaults without require-confirm", "auto-defaults without confirm"),
     case(lambda: Stage("S", ("x", "x")), SpecError,
          "Stage 'S' lists these variables more than once", "stage repeated variable"),
     case(lambda: Choice([When(S("x") == "1", [Stage("S", ())])]), SpecError,
