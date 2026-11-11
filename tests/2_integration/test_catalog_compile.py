@@ -26,7 +26,8 @@ from visualCaseGen.initialize_configvars import initialize_configvars
 from visualCaseGen.initialize_stages import initialize_stages
 from visualCaseGen.initialize_widgets import initialize_widgets
 from visualCaseGen.specs.catalog import search
-from visualCaseGen.specs.cime_catalog import CLASSES, NULL, Catalog, physics_text
+from visualCaseGen.specs.cime_catalog import (CLASSES, NULL, Catalog, physics_text,
+                                              sorted_branches)
 from visualCaseGen.specs.options import set_options
 from visualCaseGen.specs.relational_constraints import get_relational_constraints
 from visualCaseGen.specs.tables import long_name_parts, tables
@@ -42,13 +43,29 @@ GRID_KEYS = MappingProxyType({"ATM_GRID": "a", "LND_GRID": "l", "OCN_GRID": "oi"
                               "ICE_GRID": "oi", "ROF_GRID": "r", "GLC_GRID": "g",
                               "WAV_GRID": "w", "MASK_GRID": "m"})
 
-#: The compsets that no configuration allows in the cesm3_0_beta09 catalog.
-INVALID = frozenset({
-    "AA", "ADAQP3", "ADAQPFILE", "ADESP", "ADESP_TEST", "ADSOMAQP", "AIAF", "QPC7", "QPSCAMC5",
-    "S", "T1850Gag",
-    # Both ice sheets need the glacier grid ais8:gris4, which no resolution gives, and a custom
-    # grid gets gris4 from the default-grid rules
-    "I1850Clm50SpGag", "I1850Clm50SpRsGag", "I1850Clm60SpGag", "I1850Clm60SpRsGag"})
+# Messages of the relational constraints that exclude compsets
+_AQUAPLANET = ("Core2 forcing can only be used with T62 grid.",
+               "Custom grids can only be generated when MOM6 and/or CLM are selected.",
+               "When in aquaplanet mode, the ocean grid must be set to f09, f19, or f45")
+_ICE_SHEETS = "Running both ice sheets (AIS and GRIS) requires the two-sheet ais8:gris4 GLC grid."
+
+#: The compsets that no configuration allows in the cesm3_0_beta09 catalog, each with messages
+#: that its explanation includes.
+INVALID = MappingProxyType({
+    "AA": ("Must pick a valid DWAV option.",),
+    "ADAQP3": _AQUAPLANET, "ADAQPFILE": _AQUAPLANET, "ADESP": _AQUAPLANET,
+    "ADESP_TEST": _AQUAPLANET, "ADSOMAQP": _AQUAPLANET,
+    "AIAF": ("DOCN%IAF (interannual) is not implemented in CDEPS docn.",),
+    "QPC7": ("CAM7 LT/MT/WA/WX physics only have initial conditions for spectral element (ne*) "
+             "and MPAS grids.", _AQUAPLANET[1], _AQUAPLANET[2]),
+    "QPSCAMC5": ("SCAM (single-column CAM) only works with the spectral element dycore, i.e., an "
+                 "ne* grid.", _AQUAPLANET[1], _AQUAPLANET[2]),
+    "S": ("At least one component must be an active or a data model",),
+    "T1850Gag": (_AQUAPLANET[1], _ICE_SHEETS),
+    # Both ice sheets need the glacier grid ais8:gris4, which only dropped resolutions give, and
+    # a custom grid gets gris4 from the default-grid rules
+    "I1850Clm50SpGag": (_ICE_SHEETS,), "I1850Clm50SpRsGag": (_ICE_SHEETS,),
+    "I1850Clm60SpGag": (_ICE_SHEETS,), "I1850Clm60SpRsGag": (_ICE_SHEETS,)})
 
 #: The start of an assignment where the compset is chosen from the catalog.
 STANDARD = MappingProxyType({"COMPSET_MODE": "Standard", "SUPPORT_LEVEL": "All",
@@ -145,6 +162,16 @@ def regexes(catalog):
     return sorted(rx for rx in found if rx)
 
 
+def used_entries(catalog, lname):
+    """Return, for each alias, the entry that CIME uses for a compset: its first compatible
+    entry, or None when that entry is a dropped one."""
+    used = {}
+    for entry, dropped in catalog.all_entries:
+        if entry.alias not in used and compatible(entry, lname):
+            used[entry.alias] = None if dropped else entry
+    return used
+
+
 def compatible(entry, lname):
     """Return True if CIME's regexes make a compset compatible with a resolution entry."""
     return ((not entry.compset or re.search(entry.compset, lname) is not None)
@@ -176,6 +203,7 @@ def test_compiled_regexes_match_cime(cesm, every):
         for rx, formula in formulas.items():
             if value(formula, pairs) != (re.search(rx, compset.lname) is not None):
                 mismatches.append((compset.alias, rx))
+    print(f"\n{len(formulas)} regexes checked")
     assert mismatches == []
 
 
@@ -188,11 +216,7 @@ def test_resolutions_match_cime(cesm, every):
         # The resolution formulas with the compset put in, over GRID and the grids only
         formulas = [value(c.formula, pairs) for c in resolutions]
         aliases = {e.alias for e in cesm.catalog.entries}
-        # CIME uses the first entry of an alias that is compatible with the compset
-        used = {}
-        for entry in cesm.catalog.entries:
-            if entry.alias not in used and compatible(entry, compset.lname):
-                used[entry.alias] = entry
+        used = {a: e for a, e in used_entries(cesm.catalog, compset.lname).items() if e}
         for alias in aliases - set(used):
             if value(formulas[0], [(v["GRID"], z3.StringVal(alias))]) is not False:
                 mismatches.append((compset.alias, alias, "compatible"))
@@ -218,9 +242,11 @@ def test_custom_grids_match_cime(cesm, every, tmp_path):
     engine = Engine(full_spec(cesm, relational=False))
     cases = []
     for compset in every(catalog.compsets):
-        if compset.alias in INVALID or compset.components["ATM"][0] == "satm":
+        # With a stub atmosphere, the tables copy the resolved atmosphere grid, null, where the
+        # case creator copies the user's choice (see test_custom_grids_need_mom6_or_clm)
+        if compset.components["ATM"][0] == "satm":
             continue
-        entry = next((e for e in catalog.entries if compatible(e, compset.lname)), None)
+        entry = next((e for e in used_entries(catalog, compset.lname).values() if e), None)
         if entry is None:
             continue
         # The grids that the user would choose: those of a compatible resolution
@@ -231,18 +257,19 @@ def test_custom_grids_match_cime(cesm, every, tmp_path):
         written = {"atm": grids["a"],
                    "lnd": grids["l"] if model["LND"] == "clm" else grids["a"],
                    "ocnice": grids["a"] if physics["OCN"] == "DOCN" else grids["oi"]}
-        if model["ROF"] != "srof":
-            written["rof"] = grids["r"]
+        # The case creator writes null for a stub runoff, and no wave grid for a stub wave
+        written["rof"] = NULL if model["ROF"] == "srof" else grids["r"]
         if model["WAV"] != "swav":
             written["wav"] = grids["w"]
-        if NULL in written.values():
+        if any(grid == NULL for name, grid in written.items()
+               if not (name == "rof" and model["ROF"] == "srof")):
             continue
         chosen = {"ATM_GRID": written["atm"]}
         if physics["OCN"] != "DOCN" and model["OCN"] != "socn":
             chosen["OCN_GRID"] = written["ocnice"]
         if model["LND"] == "clm":
             chosen["LND_GRID"] = written["lnd"]
-        if "rof" in written:
+        if model["ROF"] != "srof":
             chosen["ROF_GRID"] = written["rof"]
         if "wav" in written:
             chosen["WAV_GRID"] = written["wav"]
@@ -277,6 +304,40 @@ def test_custom_grids_match_cime(cesm, every, tmp_path):
     assert cases and mismatches == []
 
 
+def test_custom_grid_of_a_stub_runoff_with_a_data_wave(cesm):
+    """CIME's default-grid rules give a data wave the runoff grid rx1 after giving a stub runoff
+    null, but the case creator writes null for a stub runoff, which CIME keeps."""
+    engine = Engine(full_spec(cesm, relational=False))
+    components = {"ATM": ("datm", "DATM", {"GSWP3v1"}), "LND": ("clm", "CLM50", {"SP"}),
+                  "ICE": ("sice", "SICE", {NONE}), "OCN": ("socn", "SOCN", {NONE}),
+                  "ROF": ("srof", "SROF", {NONE}), "GLC": ("sglc", "SGLC", {NONE}),
+                  "WAV": ("dwav", "DWAV", {"CLIMO"})}
+    sigma = {"COMPSET_MODE": "Custom", "INITTIME": "2000", "GRID_MODE": "Custom",
+             "OCN_GRID_MODE": "Standard", "WAV_GRID_MODE": "Standard"}
+    for c, (model, physics, options) in components.items():
+        sigma.update({f"COMP_{c}": model, f"COMP_{c}_PHYS": physics, f"COMP_{c}_OPTION": options})
+    assert engine.consistent(sigma)
+    assert engine.implied(sigma, ["ROF_GRID"]) == {"ROF_GRID": NULL}
+
+
+def test_custom_grids_need_mom6_or_clm(cesm):
+    """The compsets whose custom grid the tables resolve unlike the case creator, since a land
+    other than clm copies the resolved atmosphere grid, cannot have a custom grid."""
+    require_beta09(cesm)
+    engine = Engine(full_spec(cesm))
+    for alias in ("A1850DLND", "ADWAV", "T1850Gg", "T1850Ga", "T1850Gag"):
+        assert engine.valid({**STANDARD, "COMPSET_ALIAS": alias}, "GRID_MODE", "Custom") is False
+
+
+def test_custom_grid_conditions_do_not_depend_on_the_run(cesm):
+    """The regexes of the custom grids are written with sorted branches, the same in every
+    run."""
+    for domains in cesm.catalog.domains.values():
+        for d in domains.values():
+            assert d.compset_constr == sorted_branches(d.compset_constr)
+            assert d.not_compset_constr == sorted_branches(d.not_compset_constr)
+
+
 def test_encoding_keeps_no_atom(cesm):
     encoding = encode(full_spec(cesm), z3.Context())
     assert encoding.kept == ()
@@ -287,14 +348,12 @@ def test_invalid_compsets_and_their_reasons(cesm):
     spec = full_spec(cesm)
     engine = Engine(spec)
     row = engine.validities(STANDARD, ["COMPSET_ALIAS"])["COMPSET_ALIAS"]
-    assert {alias for alias, valid in row.items() if not valid} == INVALID
+    assert {alias for alias, valid in row.items() if not valid} == set(INVALID)
     messages = {c.name: c.message for c in cesm.relational}
-    for alias in sorted(INVALID):
+    for alias, expected in INVALID.items():
         explanation = engine.explain(STANDARD, "COMPSET_ALIAS", alias)
-        reasons = sorted(messages[name] for kind, name in explanation.assertions
-                         if name in messages)
-        print(f"\n{alias}: {reasons}")
-        assert reasons, alias
+        reasons = {messages[name] for kind, name in explanation.assertions if name in messages}
+        assert set(expected) <= reasons, alias
 
 
 def test_catalog_writes_its_files(cesm, tmp_path):

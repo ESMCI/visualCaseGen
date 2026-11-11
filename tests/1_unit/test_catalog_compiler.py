@@ -7,7 +7,7 @@ import re
 import pytest
 import z3
 
-from visualCaseGen.specs.catalog import (alternatives, blank_wins, first_holding, last_holding,
+from visualCaseGen.specs.catalog import (blank_wins, branches, first_holding, last_holding,
                                          resolved, search)
 
 
@@ -34,16 +34,16 @@ def mismatches(regex, texts_per_part, name="p"):
     return wrong
 
 
-def test_alternatives_are_literals_joined_by_gaps():
-    assert alternatives("_CAM.+_DOCN|_DATM") == [["_CAM", "_DOCN"], ["_DATM"]]
-    assert alternatives("a") == [["a"]]
+def test_branches_are_literals_joined_by_gaps():
+    assert branches("_CAM.+_DOCN|_DATM") == [["_CAM", "_DOCN"], ["_DATM"]]
+    assert branches("a") == [["a"]]
 
 
 @pytest.mark.parametrize("regex", ["^2000", "HIST[CE]?_", "_CAM.*_DOCN", "(_DATM|_DROF)",
                                    "CAM\\d"])
 def test_other_regexes_are_rejected(regex):
-    with pytest.raises(ValueError, match="not an alternation of literals"):
-        alternatives(regex)
+    with pytest.raises(ValueError, match="not made of literals"):
+        branches(regex)
 
 
 @pytest.mark.parametrize("regex", ["_CAM60", "_CAM.+%SCAM", "%SCAM|_DOCN", "_DOCN%DOM.+_SGLC",
@@ -54,8 +54,8 @@ def test_regexes_over_long_name_parts(regex):
     assert mismatches(regex, texts) == []
 
 
-def test_an_alternative_that_cannot_match_adds_nothing():
-    # No text has "SAQUAP", so only the second alternative can hold
+def test_a_branch_that_cannot_match_adds_nothing():
+    # No text has "SAQUAP", so only the second branch can hold
     texts = [["_DOCN"], ["", "%DAQUAP"]]
     constants, parts = parts_of(texts, "q")
     formula = search("_DOCN%SAQUAP|DOCN%DAQUAP", parts)

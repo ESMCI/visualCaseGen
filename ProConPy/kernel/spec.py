@@ -1088,7 +1088,7 @@ class Spec:
          - one CSV file per table, whose first lines give the table's name, guard and
            provenance. A SomeOfVar cell is its sorted values joined by "|".
         Formulas are written in SMT-LIB form, since z3's usual printing shortens large
-        formulas.
+        formulas. The table files of an earlier write to the directory are removed first.
 
         Parameters
         ----------
@@ -1107,6 +1107,8 @@ class Spec:
 
         directory = Path(directory)
         directory.mkdir(parents=True, exist_ok=True)
+        for old in directory.glob("table_*.csv"):
+            old.unlink()
         counts = (f"{len(self.variables)} variables, {len(self.constraints)} constraints, "
                   f"{len(self.tables)} tables")
         (directory / "SPEC.txt").write_text((header + "\n\n" if header else "") + counts + "\n")

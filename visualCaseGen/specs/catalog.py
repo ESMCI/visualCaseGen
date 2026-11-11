@@ -16,8 +16,8 @@ The compiler consists of:
  - first_holding(conditions) and last_holding(conditions): for each condition, the formula that
    it is the first, or the last, one that holds.
 
-A regex must be an alternation of literal fragments joined by ".+", e.g., "_CAM.+_DOCN%DOM|
-_DATM". Any other regex raises a ValueError.
+A regex must consist of branches joined by "|", each branch of literal fragments joined by
+".+", e.g., "_CAM.+_DOCN%DOM|_DATM". Any other regex raises a ValueError.
 """
 
 import z3
@@ -26,24 +26,24 @@ import z3
 _SPECIAL = frozenset(".^$*+?{}[]()\\|")
 
 
-def alternatives(regex):
-    """Return the alternatives of a regex, each as the list of its literal fragments.
+def branches(regex):
+    """Return the branches of a regex, each as the list of its literal fragments.
 
     For example, "_CAM.+_DOCN|_DATM" gives [["_CAM", "_DOCN"], ["_DATM"]].
 
     Parameters
     ----------
     regex : str
-        An alternation of literal fragments joined by ".+".
+        Branches joined by "|", each of literal fragments joined by ".+".
     """
     result = []
-    for alternative in regex.split("|"):
-        fragments = alternative.split(".+")
+    for branch in regex.split("|"):
+        fragments = branch.split(".+")
         for fragment in fragments:
             special = sorted(set(fragment) & _SPECIAL)
             if special:
-                raise ValueError(f"The regex {regex!r} is not an alternation of literals joined "
-                                 f"by '.+': its part {fragment!r} uses {special}.")
+                raise ValueError(f"The regex {regex!r} is not made of literals joined by '.+' "
+                                 f"and '|': its fragment {fragment!r} uses {special}.")
         result.append(fragments)
     return result
 
@@ -63,7 +63,7 @@ def _failure(fragment):
 
 
 class _Matcher:
-    """A matcher for one alternative of a regex, i.e., fragments joined by ".+", anywhere in a
+    """A matcher for one branch of a regex, i.e., fragments joined by ".+", anywhere in a
     text. It reads the text one character at a time.
 
     A state is (j, k, gap): fragment j is being looked for, its first k characters are matched,
@@ -161,7 +161,7 @@ def search(regex, parts):
     """Return the formula that holds when re.search(regex, text) holds, for the text that the
     parts give.
 
-    The matcher of each alternative of the regex reads the parts in order. Before each part,
+    The matcher of each branch of the regex reads the parts in order. Before each part,
     every state the matcher can be in has a formula, i.e., the condition under which the
     alternatives chosen so far bring the matcher to that state. Reading a part, each state
     moves on with the text of each alternative of the part. The new state's formula is the Or,
@@ -175,13 +175,13 @@ def search(regex, parts):
     Parameters
     ----------
     regex : str
-        An alternation of literal fragments joined by ".+".
+        Branches joined by "|", each of literal fragments joined by ".+".
     parts : list of list of (str, z3.BoolRef)
         The parts of the text, each a list of alternatives, exactly one of which holds.
     """
     nexts = _next_characters(parts)
     results = []
-    for fragments in alternatives(regex):
+    for fragments in branches(regex):
         matcher = _Matcher(fragments)
         states = {matcher.start(): z3.BoolVal(True)}
         for i, part in enumerate(parts):

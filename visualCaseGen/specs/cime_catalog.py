@@ -31,6 +31,15 @@ NULL = "null"
 SPECIALIZED = "Specialized"
 
 
+def sorted_branches(regex):
+    """Return a regex with its branches, i.e., its parts between "|", sorted and each written
+    once, e.g., "_DOCN|_DATM|_DOCN" gives "_DATM|_DOCN". A regex with a group is returned as it
+    is, since a "|" inside a group does not separate branches."""
+    if not regex or "(" in regex:
+        return regex
+    return "|".join(sorted(set(regex.split("|"))))
+
+
 def physics_text(physics):
     """Return the text of a physics in a compset long name."""
     return "CAM" if physics == SPECIALIZED else physics
@@ -111,7 +120,13 @@ class Catalog:
         self._read_files()
         self._read_compsets()
         self._read_resolutions()
-        self.domains = cime.domains
+        # CIME_interface joins sets of regexes into a domain's conditions, in an order that
+        # changes from one run to the next, so the branches are sorted
+        self.domains = {
+            name: {d: grid._replace(compset_constr=sorted_branches(grid.compset_constr),
+                                    not_compset_constr=sorted_branches(grid.not_compset_constr))
+                   for d, grid in domains.items()}
+            for name, domains in cime.domains.items()}
         self.option_order = {c: self._option_order(c) for c in CLASSES}
 
     def _read_files(self):
@@ -201,15 +216,19 @@ class Catalog:
         self.inittimes = sorted(uses, key=lambda t: -uses[t])
 
     def _read_resolutions(self):
-        """Read the default-grid rules and the resolution entries, and drop the entries whose
-        grids are not component grids."""
+        """Read the default-grid rules and the resolution entries.
+
+        The entries whose grids are not component grids are dropped. All entries are also kept
+        in file order, each with whether it is dropped, since CIME uses the first entry of an
+        alias that is compatible with the compset, dropped or not.
+        """
         g = self.cime._grids_obj
         grids = g.get_child("grids")
         defaults = g.get_child("model_grid_defaults", root=grids)
         self.defaults = [(g.get(n, "name"), g.get(n, "compset"), g.text(n))
                          for n in g.get_children("grid", root=defaults)]
         known = {name for domains in self.cime.domains.values() for name in domains}
-        self.entries, self.dropped = [], []
+        self.entries, self.dropped, self.all_entries = [], [], []
         for node in g.get_children("model_grid", root=grids):
             parts = {g.get(n, "name"): g.text(n) for n in g.get_children("grid", root=node)}
             mask = g.get_optional_child("mask", root=node)
@@ -223,14 +242,15 @@ class Catalog:
                                      + ", ".join(unknown)))
             else:
                 self.entries.append(entry)
+            self.all_entries.append((entry, bool(unknown)))
 
     def unreachable_entries(self):
         """Return the entries that an earlier entry with the same alias and the same regexes
         hides, since the first compatible entry of an alias is the one used."""
         seen, result = set(), []
-        for e in self.entries:
+        for e, dropped in self.all_entries:
             key = (e.alias, e.compset, e.not_compset)
-            if key in seen:
+            if key in seen and not dropped:
                 result.append(e)
             seen.add(key)
         return result

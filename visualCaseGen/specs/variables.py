@@ -8,8 +8,8 @@ The variables consist of:
    COMP_<c>_PHYS (its physics) and COMP_<c>_OPTION (the set of its options).
  - the component grids ATM_GRID, LND_GRID, OCN_GRID, ICE_GRID, ROF_GRID, GLC_GRID, WAV_GRID
    and the mask grid MASK_GRID.
-COMP_<c>_OPTION includes the value "(none)", which stands for no option. It excludes every
-other value, so the set is never empty.
+COMP_<c>_OPTION includes the value "(none)", which stands for no option. A constraint of the
+tables makes "(none)" exclude every other option and keeps the set from being empty.
 """
 
 from types import MappingProxyType

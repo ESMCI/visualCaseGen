@@ -8,6 +8,7 @@ import pytest
 import z3
 from z3 import And, Implies, Not, Or
 
+import ProConPy.kernel.spec as spec_module
 from ProConPy.kernel.spec import (
     Assertion, BoolVar, Choice, Constraint, ExternalVar, Has, In, NumericVar, OneOfVar, SomeOfVar,
     Spec, SpecError, Stage, Table, When, formula_variables, path_condition, stages,
@@ -180,14 +181,25 @@ def test_constraint_provenance():
         Constraint("C", formula, "message", provenance=None)
 
 
-def test_set_cells_are_built_once():
-    """Two tables with the same set cell share its formula."""
-    diagnostics = SomeOfVar("diagnostics", ("mass", "energy"))
-    s = flat([diagnostics], tables=[Table("t1", ("diagnostics",), [[{"mass"}]]),
-                                    Table("t2", ("diagnostics",), [[{"mass"}]])])
-    first, second = [a.formula for a in s.assertions() if a.kind == "table"]
-    # Each table is the Or of its one row, the And of its one cell
-    assert first.arg(0).arg(0).get_id() == second.arg(0).arg(0).get_id()
+def test_set_cells_are_built_once(monkeypatch):
+    """The formula of a set cell, or of a set in a constraint's text comparison, is built once
+    per call of assertions()."""
+    built, subset_is = [], spec_module._subset_is
+
+    def counted(variable, elements):
+        built.append(elements)
+        return subset_is(variable, elements)
+
+    monkeypatch.setattr(spec_module, "_subset_is", counted)
+    diagnostics = SomeOfVar("diagnostics", ("mass", "energy"), separator="%")
+    s = flat([diagnostics],
+             [Constraint("C", z3.String("diagnostics") != "mass", "m")],
+             [Table("t1", ("diagnostics",), [[{"mass"}]]),
+              Table("t2", ("diagnostics",), [[{"mass"}], [{"energy"}]])])
+    s.assertions()
+    assert sorted(map(sorted, built)) == [["energy"], ["mass"]]
+    s.assertions()
+    assert len(built) == 4
 
 
 def test_spec_write(tmp_path):
@@ -201,12 +213,17 @@ def test_spec_write(tmp_path):
                     guard=tiles < 8, provenance="a list")])
     s.write(tmp_path / "out", header="from a test")
     out = tmp_path / "out"
-    assert (out / "SPEC.txt").read_text() == "from a test\n\n3 variables, 1 constraints, 1 tables\n"
+    counts = "3 variables, 1 constraints, 1 tables"
+    assert (out / "SPEC.txt").read_text() == f"from a test\n\n{counts}\n"
     assert (out / "variables.csv").read_text().splitlines() == [
         "name,kind,values", "physics,OneOfVar,simple|complex", "diagnostics,SomeOfVar,mass|energy",
         "tiles,NumericVar,"]
     constraints = (out / "constraints.txt").read_text()
     assert constraints.startswith("name: C\nprovenance: a note\nmessage: m\n(=> ")
+    (out / "table_007_old.csv").write_text("from an earlier write")
+    s.write(out)
+    assert sorted(p.name for p in out.glob("table_*.csv")) == [
+        "table_000_diagnostics_by_physics.csv"]
     assert (out / "table_000_diagnostics_by_physics.csv").read_text().splitlines() == [
         "# table: diagnostics by physics", "# guard: (< tiles 8)", "# provenance: a list",
         "physics,diagnostics", "simple,mass", "complex,energy|mass"]

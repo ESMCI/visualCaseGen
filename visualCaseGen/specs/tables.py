@@ -220,24 +220,27 @@ def _t4(b):
 
     For each resolution, the compsets it is compatible with and the grids it gives are written
     as formulas over the compset variables. An alias with several entries uses the first entry
-    that is compatible with the compset. The entries that an earlier entry hides are left out.
+    that is compatible with the compset, and none when that entry is a dropped one. The entries
+    that an earlier entry hides are left out.
     """
     catalog, v = b.catalog, b.v
     source = b.provenance([catalog.resolutions_file])
     standard = v["GRID_MODE"] == "Standard"
     hidden = {id(e) for e in catalog.unreachable_entries()}
     by_alias = collections.defaultdict(list)
-    for e in catalog.entries:
+    for e, dropped in catalog.all_entries:
         if id(e) not in hidden:
-            by_alias[e.alias].append(e)
+            by_alias[e.alias].append((e, dropped))
     compatible, grids = [], collections.defaultdict(list)
     for alias, entries in by_alias.items():
+        if all(dropped for _, dropped in entries):
+            continue
         chosen = v["GRID"] == alias
-        conditions = [b.compatible(e) for e in entries]
-        firsts = first_holding(conditions)
+        firsts = first_holding([b.compatible(e) for e, _ in entries])
+        kept = [(first, e) for first, (e, dropped) in zip(firsts, entries) if not dropped]
         compatible.append(z3.Implies(z3.And(standard, chosen),
-                                     z3.Or(firsts) if len(firsts) > 1 else firsts[0]))
-        for first, e in zip(firsts, entries):
+                                     z3.Or([f for f, _ in kept]) if len(kept) > 1 else kept[0][0]))
+        for first, e in kept:
             used = z3.And(standard, chosen, first) if len(entries) > 1 \
                 else z3.And(standard, chosen)
             for name, formula in b.grids(e.grids, e.mask).items():
@@ -255,21 +258,25 @@ def _t4(b):
 def _t5(b):
     """Return the tables and constraints of the custom grids (T5).
 
-    A custom grid is resolved as a resolution whose explicit grids are the atmosphere, land
-    and ocean grids, and the runoff and wave grids where there is such a component. So a grid
-    is "null" where a default-grid rule gives "null", e.g., the land grid with a stub land,
-    the ice and mask grids are the ocean grid, and the glacier grid follows the default-grid
-    rules. Where a grid is not "null", it is one of the component grids of its table, except
-    in these cases:
+    A custom grid is resolved as a resolution whose explicit grids are the atmosphere, land,
+    ocean and runoff grids, the last "null" for a stub runoff, and the wave grid where there is
+    a wave component. So a grid is "null" where a default-grid rule gives "null", e.g., the
+    land grid with a stub land, the ice and mask grids are the ocean grid, and the glacier grid
+    follows the default-grid rules. Where a grid is not "null", it is one of the component grids
+    of its table, except in these cases:
      - a data ocean takes the atmosphere grid.
      - a land other than clm takes the atmosphere grid.
      - a wave grid that follows a custom ocean grid takes the ocean grid.
+    The first two copy the atmosphere grid that CIME resolves, which is "null" with a stub
+    atmosphere, where the case creator copies the grid the user chose. The constraint that
+    allows custom grids only with MOM6 or CLM keeps a session from reaching these cases.
     """
     catalog, v = b.catalog, b.v
     # The component grids, and the default-grid rules and resolutions that constrain them
     source = b.provenance([catalog.component_grids_file, catalog.resolutions_file])
     rules_source = b.provenance([catalog.resolutions_file])
-    gui = "visualCaseGen/custom_widget_types/case_creator.py"
+    options = "visualCaseGen/specs/grid_options.py"
+    creator = "visualCaseGen/custom_widget_types/case_creator.py"
     custom = v["GRID_MODE"] == "Custom"
     null = {grid: blank_wins(b.rules(grid), NULL) for grid in ("atm", "lnd", "ocnice", "rof",
                                                                "wav")}
@@ -299,11 +306,12 @@ def _t5(b):
     ocean_standard = v["OCN_GRID_MODE"] == "Standard"
     data_ocean = v["COMP_OCN_PHYS"] == "DOCN"
     clm = v["COMP_LND"] == "clm"
+    stub_runoff = v["COMP_ROF"] == "srof"
     wave_standard = v["WAV_GRID_MODE"] == "Standard"
     add("ATM_GRID", "atm", None, "atmosphere")
     add("OCN_GRID", "ocnice", z3.And(ocean_standard, z3.Not(data_ocean)), "ocean")
     add("LND_GRID", "lnd", clm, "land")
-    add("ROF_GRID", "rof", None, "runoff")
+    add("ROF_GRID", "rof", z3.Not(stub_runoff), "runoff")
     add("WAV_GRID", "wav", wave_standard, "wave")
     nulls = [z3.Implies(null[grid], z3.And([v[name] == NULL for name in GRID_VARIABLES[grid]]))
              for grid in null]
@@ -318,15 +326,17 @@ def _t5(b):
         ("custom grids: data ocean",
          z3.Implies(z3.And(ocean_standard, data_ocean, z3.Not(null["ocnice"])),
                     same_value(v["OCN_GRID"], v["ATM_GRID"])),
-         "A data ocean takes the atmosphere grid.", gui),
+         "A data ocean takes the atmosphere grid.", options),
         ("custom grids: land without clm",
          z3.Implies(z3.And(z3.Not(clm), z3.Not(null["lnd"])),
                     same_value(v["LND_GRID"], v["ATM_GRID"])),
-         "A land other than clm takes the atmosphere grid.", gui),
+         "A land other than clm takes the atmosphere grid.", options),
+        ("custom grids: stub runoff", z3.Implies(stub_runoff, v["ROF_GRID"] == NULL),
+         "A stub runoff has the runoff grid null.", options),
         ("custom grids: wave on the ocean grid",
          z3.Implies(z3.And(v["WAV_GRID_MODE"] == "Custom Ocean Grid", z3.Not(null["wav"])),
                     same_value(v["WAV_GRID"], v["OCN_GRID"])),
-         "A wave grid that follows the custom ocean grid takes the ocean grid.", gui),
+         "A wave grid that follows the custom ocean grid takes the ocean grid.", creator),
         ("custom grids: wave grid mode",
          z3.If(z3.And(v["COMP_WAV"] == "ww3", v["OCN_GRID_MODE"] == "Create New"),
                In(v["WAV_GRID_MODE"], ["Custom Ocean Grid", "Standard"]),
