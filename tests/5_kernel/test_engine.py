@@ -240,6 +240,40 @@ def test_values_of_a_some_of_var_one_at_a_time():
         engine.valid(sigma, "s", "w")
 
 
+def test_a_query_assumes_the_assignment_in_its_order():
+    """A query assumes the literals of the assignment in the assignment's order, without those
+    of ExternalVars and of the queried variable; for one value of a SomeOfVar, only that value's
+    literal is left out, and the others stay at the variable's place."""
+    physics = OneOfVar("physics", ("simple", "complex"))
+    diagnostics = SomeOfVar("diagnostics", ("mass", "energy", "heat"))
+    tiles = NumericVar("tiles", "int", lower=1)
+    engine = Engine(flat([physics, diagnostics, tiles, ExternalVar("path")]))
+    sigma = {"tiles": 4, "diagnostics": frozenset({"mass", "heat"}), "path": "/a",
+             "physics": "complex"}
+    own = {name: list(engine.encoding.literals(name, value))
+           for name, value in sigma.items() if name != "path"}
+
+    def pairs(*parts):
+        return [(literal.sexpr(), name) for name, literals in parts for literal in literals]
+
+    def assumed(name=None, value=None):
+        return [(literal.sexpr(), n) for literal, n in engine._assumptions(sigma, name, value)]
+
+    others = [lit for v, lit in zip(diagnostics.values, own["diagnostics"]) if v != "energy"]
+    assert assumed("diagnostics", "energy") == pairs(
+        ("tiles", own["tiles"]), ("diagnostics", others), ("physics", own["physics"]))
+    assert assumed("diagnostics", frozenset({"heat"})) == pairs(
+        ("tiles", own["tiles"]), ("physics", own["physics"]))
+    assert assumed("physics", "simple") == pairs(
+        ("tiles", own["tiles"]), ("diagnostics", own["diagnostics"]))
+    assert assumed() == pairs(("tiles", own["tiles"]), ("diagnostics", own["diagnostics"]),
+                              ("physics", own["physics"]))
+    # A variable that the assignment leaves out assumes all of it
+    del sigma["tiles"]
+    assert assumed("tiles", 3) == pairs(("diagnostics", own["diagnostics"]),
+                                        ("physics", own["physics"]))
+
+
 def test_a_some_of_var_value_is_judged_with_the_other_values_as_chosen():
     """With "energy" chosen and a constraint against "energy" and "mass" together, "mass" is
     invalid: adding it to the choice would break the constraint. The validity, valid, explain and

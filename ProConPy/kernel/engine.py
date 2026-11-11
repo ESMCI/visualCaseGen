@@ -459,28 +459,43 @@ class Engine:
         a SomeOfVar, only the literal of that value is left out: the variable's other values
         stay in or out as the assignment has them.
         """
+        return self._assumptions_of(sigma, name)(value)
+
+    def _assumptions_of(self, sigma, name):
+        """Return a function that gives _assumptions(sigma, name, value) for a value.
+
+        The literals of the other variables are built once, so that a query about many values
+        of one variable does not build them again for each value.
+        """
         variable = self.spec.variable(name) if name is not None else None
-        one_value = isinstance(variable, SomeOfVar) and not isinstance(
-            value, (frozenset, set, list, tuple))
-        pairs = []
+        before, own, after = [], [], []
+        part = before
         for other, other_value in sigma.items():
             if isinstance(self.spec.variable(other), ExternalVar):
                 continue
             literals = self.encoding.literals(other, other_value)
             if other == name:
-                if not one_value:
-                    continue
-                # One literal per value of the SomeOfVar, in the order of its values
-                literals = [lit for v, lit in zip(variable.values, literals) if v != value]
-            pairs += [(literal, other) for literal in literals]
-        return pairs
+                # One literal per value of a SomeOfVar, in the order of its values
+                if isinstance(variable, SomeOfVar):
+                    own = list(zip(variable.values, literals))
+                part = after
+                continue
+            part.extend((literal, other) for literal in literals)
+
+        def assumed(value):
+            if isinstance(value, (frozenset, set, list, tuple)):
+                return before + after
+            return before + [(lit, name) for v, lit in own if v != value] + after
+
+        return assumed
 
     def _validity(self, sigma, name, undecided):
         """Return whether each option of a variable is valid, given the rest of the
         assignment."""
         result = {}
+        assumptions = self._assumptions_of(sigma, name)
         for option, literal in self._options(name):
-            assumed = [lit for lit, _ in self._assumptions(sigma, name, option)]
+            assumed = [lit for lit, _ in assumptions(option)]
             result[option] = self._check(assumed + [literal], undecided, f"{name}={option!r}")
         return result
 

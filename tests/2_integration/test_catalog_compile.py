@@ -47,7 +47,6 @@ GRID_KEYS = MappingProxyType({"ATM_GRID": "a", "LND_GRID": "l", "OCN_GRID": "oi"
 _AQUAPLANET = ("Core2 forcing can only be used with T62 grid.",
                "Custom grids can only be generated when MOM6 and/or CLM are selected.",
                "When in aquaplanet mode, the ocean grid must be set to f09, f19, or f45")
-_ICE_SHEETS = "Running both ice sheets (AIS and GRIS) requires the two-sheet ais8:gris4 GLC grid."
 
 #: The compsets that no configuration allows in the cesm3_0_beta09 catalog, each with messages
 #: that its explanation includes.
@@ -60,12 +59,16 @@ INVALID = MappingProxyType({
              "and MPAS grids.", _AQUAPLANET[1], _AQUAPLANET[2]),
     "QPSCAMC5": ("SCAM (single-column CAM) only works with the spectral element dycore, i.e., an "
                  "ne* grid.", _AQUAPLANET[1], _AQUAPLANET[2]),
-    "S": ("At least one component must be an active or a data model",),
-    "T1850Gag": (_AQUAPLANET[1], _ICE_SHEETS),
-    # Both ice sheets need the glacier grid ais8:gris4, which only dropped resolutions give, and
-    # a custom grid gets gris4 from the default-grid rules
-    "I1850Clm50SpGag": (_ICE_SHEETS,), "I1850Clm50SpRsGag": (_ICE_SHEETS,),
-    "I1850Clm60SpGag": (_ICE_SHEETS,), "I1850Clm60SpRsGag": (_ICE_SHEETS,)})
+    "S": ("At least one component must be an active or a data model",)})
+
+#: The compsets that run both ice sheets, in the cesm3_0_beta09 catalog.
+TWO_ICE_SHEETS = ("I1850Clm50SpGag", "I1850Clm50SpRsGag", "I1850Clm60SpGag",
+                  "I1850Clm60SpRsGag", "T1850Gag")
+
+#: The resolutions with the glacier grid ais8:gris4, i.e., the component grids ais8 and gris4.
+AIS8_GRIS4 = ("f09_g17_ais8gris4", "f09_t232_ais8gris4", "f09_t233_ais8gris4",
+              "f10_f10_ais8gris4_mg37", "ne30pg3_g17_ais8gris4", "ne30pg3_t232_ais8gris4",
+              "ne30pg3_t233_ais8gris4")
 
 #: The start of an assignment where the compset is chosen from the catalog.
 STANDARD = MappingProxyType({"COMPSET_MODE": "Standard", "SUPPORT_LEVEL": "All",
@@ -338,6 +341,19 @@ def test_custom_grid_conditions_do_not_depend_on_the_run(cesm):
             assert d.not_compset_constr == sorted_branches(d.not_compset_constr)
 
 
+def test_two_ice_sheet_compsets_get_their_resolutions(cesm):
+    """A grid name that joins component grids with ":" is kept, so the compsets that run both
+    ice sheets have the resolutions that give them ais8:gris4. A custom grid does not, since it
+    gets gris4 from the default-grid rules."""
+    require_beta09(cesm)
+    engine = Engine(full_spec(cesm))
+    for alias in TWO_ICE_SHEETS:
+        sigma = {**STANDARD, "COMPSET_ALIAS": alias, "GRID_MODE": "Standard"}
+        grids = engine.validities(sigma, ["GRID"])["GRID"]
+        assert sorted(g for g, valid in grids.items() if valid) == list(AIS8_GRIS4), alias
+        assert engine.valid({**STANDARD, "COMPSET_ALIAS": alias}, "GRID_MODE", "Custom") is False
+
+
 def test_encoding_keeps_no_atom(cesm):
     encoding = encode(full_spec(cesm), z3.Context())
     assert encoding.kept == ()
@@ -369,7 +385,8 @@ def test_catalog_reports(cesm):
     require_beta09(cesm)
     catalog = cesm.catalog
     assert len(catalog.entries) + len(catalog.dropped) == 263
-    assert len(catalog.dropped) == 29
+    assert len(catalog.dropped) == 22
+    assert set(AIS8_GRIS4) <= {e.alias for e in catalog.entries}
     assert len(catalog.unreachable_entries()) == 4
     assert catalog.catalog_only_options == {"DLND": ["LCPL"]}
     assert catalog.inittimes[:4] == ["2000", "HIST", "1850", "2010"]
@@ -379,5 +396,4 @@ def test_catalog_reports(cesm):
     aa = next(s for s in catalog.compsets if s.alias == "AA")
     assert "LCPL" in aa.components["LND"][2]
     assert cesm.added == {"COMP_LND": ["slim"], "ROF_GRID": ["r8th"],
-                          "COMP_ATM_OPTION": ["DABIP04"], "GLC_GRID": ["ais8:gris4"],
-                          "WAV_GRID": ["wtx0.66v1"]}
+                          "COMP_ATM_OPTION": ["DABIP04"], "WAV_GRID": ["wtx0.66v1"]}

@@ -40,6 +40,29 @@ def sorted_branches(regex):
     return "|".join(sorted(set(regex.split("|"))))
 
 
+def unknown_grids(grids, known, separator):
+    """Return the grids of a resolution entry that are not component grids, each as a text
+    "name value", sorted.
+
+    A grid can join several component grids with CIME's separator, e.g., "ais8:gris4" for two
+    ice sheets, and is known when each of them is a component grid. The grid "null" is known,
+    and a grid with no text, e.g., an empty element, is not.
+
+    Parameters
+    ----------
+    grids : dict of str to str or None
+        The entry's grids by CIME's grid name, e.g., {"atm": "0.9x1.25", "glc": "ais8:gris4"}.
+    known : set of str
+        The component grids.
+    separator : str
+        CIME's grid separator, ":".
+    """
+    def is_known(value):
+        return value == NULL or (bool(value) and all(p in known for p in value.split(separator)))
+
+    return sorted(f"{name} {value}" for name, value in grids.items() if not is_known(value))
+
+
 def physics_text(physics):
     """Return the text of a physics in a compset long name."""
     return "CAM" if physics == SPECIALIZED else physics
@@ -218,10 +241,12 @@ class Catalog:
     def _read_resolutions(self):
         """Read the default-grid rules and the resolution entries.
 
-        The entries whose grids are not component grids are dropped. All entries are also kept
-        in file order, each with whether it is dropped, since CIME uses the first entry of an
-        alias that is compatible with the compset, dropped or not.
+        An entry is dropped when one of its grids is not a component grid (see unknown_grids).
+        All entries are also kept in file order, each with whether it is dropped, since CIME
+        uses the first entry of an alias that is compatible with the compset, dropped or not.
         """
+        from CIME.XML.grids import GRID_SEP
+
         g = self.cime._grids_obj
         grids = g.get_child("grids")
         defaults = g.get_child("model_grid_defaults", root=grids)
@@ -235,8 +260,7 @@ class Catalog:
             entry = Entry(g.get(node, "alias"), g.get(node, "compset"),
                           g.get(node, "not_compset"), parts,
                           g.text(mask) if mask is not None else None)
-            unknown = sorted(f"{name} {value}" for name, value in parts.items()
-                             if value != NULL and value not in known)
+            unknown = unknown_grids(parts, known, GRID_SEP)
             if unknown:
                 self.dropped.append((entry, "grids not in the component grids: "
                                      + ", ".join(unknown)))
