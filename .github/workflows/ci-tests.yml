@@ -90,7 +90,8 @@ jobs:
           pytest tests/5_kernel/test_engine.py --all -m slow
           pytest tests/5_kernel/test_session.py --all -m slow
           pytest tests/5_kernel/test_views.py --all -m slow
-      # The comparison of the CESM tables with CIME on every compset
+      # The comparisons of the CESM tables and spec with CIME and the legacy engine on every
+      # compset, and long random interactions on a session of the CESM spec
       - name: Run slow catalog tests
         env:
           CIME_MODEL: "cesm"
@@ -101,3 +102,5 @@ jobs:
           cd CESM/visualCaseGen/
           conda activate visualCaseGen
           pytest tests/2_integration/test_catalog_compile.py --all -m slow
+          pytest tests/2_integration/test_cesm_spec.py --all -m slow
+          pytest tests/2_integration/test_cesm_session.py --all -m slow

@@ -6,8 +6,10 @@ import os
 import pytest
 
 from ProConPy.csp_solver import csp
+from ProConPy.kernel.session import Session
 from visualCaseGen.cime_interface import CIME_interface
 from visualCaseGen.initialize import ENGINES, initialize
+from visualCaseGen.specs.cime_catalog import Catalog
 
 
 def test_engine_names():
@@ -21,9 +23,10 @@ def test_initialize_signature():
     assert params[1].default == ENGINES[0]
 
 
-def test_kernel_engine_not_available():
-    with pytest.raises(NotImplementedError, match="kernel engine"):
-        initialize(engine="kernel")
+def test_kernel_engine_gives_a_session_and_its_catalog():
+    session, catalog = initialize(os.environ.get("CESMROOT"), engine="kernel")
+    assert isinstance(session, Session) and isinstance(catalog, Catalog)
+    assert session.active == "ComponentSet"
 
 
 def test_unknown_engine_rejected():

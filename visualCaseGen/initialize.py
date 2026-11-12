@@ -24,19 +24,26 @@ def initialize(cesmroot=None, engine="legacy"):
     cesmroot : str, optional
         The path to the CESM root directory. If not provided, it will be determined automatically.
     engine : str, optional
-        The configuration engine, one of ENGINES. The default is "legacy". "kernel" is not
-        available yet and raises NotImplementedError. Any other name raises ValueError.
+        The configuration engine, one of ENGINES. The default is "legacy". Any other name
+        raises ValueError.
     
     Returns:
     --------
     cime : CIME_interface
         An instance of the CIME_interface class, initialized with the provided CESM root directory.
+        With engine="kernel", a session of the CESM spec and the Catalog it was built from,
+        whose cime attribute is the CIME_interface. No widgets are created.
     """
 
     if engine not in ENGINES:
         raise ValueError(f"Unknown engine {engine!r}; expected one of {ENGINES}")
     if engine == "kernel":
-        raise NotImplementedError("The kernel engine is not available yet.")
+        from ProConPy.kernel.session import Session
+        from visualCaseGen.specs.cesm_spec import cesm_spec
+        from visualCaseGen.specs.cime_catalog import Catalog
+
+        catalog = Catalog(CIME_interface(cesmroot=cesmroot))
+        return Session(cesm_spec(catalog)), catalog
 
     logger.info("Initializing the visualCaseGen system...")
 
