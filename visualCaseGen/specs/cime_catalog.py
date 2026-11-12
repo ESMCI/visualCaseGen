@@ -8,6 +8,7 @@ The catalog consists of:
    compsets that use them.
  - the resolutions and the default-grid rules, from modelgrid_aliases_nuopc.xml.
  - the component grids that a custom grid can use, from component_grids_nuopc.xml.
+ - the machines that CESM is ported to, and the machine it runs on.
 Each part records the files it was read from, with a hash of their content, so that the
 tables can say where their rows come from.
 """
@@ -151,6 +152,7 @@ class Catalog:
                    for d, grid in domains.items()}
             for name, domains in cime.domains.items()}
         self.option_order = {c: self._option_order(c) for c in CLASSES}
+        self.machines, self.machine = list(cime.machines), cime.machine
 
     def _read_files(self):
         """Find the files that the catalog is read from."""
