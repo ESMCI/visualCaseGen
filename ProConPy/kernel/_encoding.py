@@ -62,10 +62,11 @@ from dataclasses import dataclass
 from types import MappingProxyType
 
 import z3
+from z3 import z3core
 
 from .spec import Assertion, BoolVar, NumericVar, OneOfVar, SomeOfVar
-from .spec import (_LITERALS, _formula_parts, _has_parts, _is_variable_constant, _literal,
-                   _number_problem, _value_of)
+from .spec import (_LITERALS, _expr, _formula_parts, _has_parts, _is_variable_constant, _literal,
+                   _node, _number_problem, _value_of)
 
 #: The default of max_tuples: the largest number of cases into which rule 3 splits an atom.
 MAX_TUPLES = 100_000
@@ -209,8 +210,27 @@ def _is_connective(expr):
         return False
     kind = expr.decl().kind()
     if kind in (z3.Z3_OP_ITE, z3.Z3_OP_EQ, z3.Z3_OP_DISTINCT):
-        return z3.is_bool(expr.arg(1))
+        # As in _connective_parts, the last argument decides
+        return z3.is_bool(expr.arg(expr.num_args() - 1))
     return kind in _CONNECTIVES
+
+
+def _connective_parts(ref, ast):
+    """Return the kind of function of a term (z3.Z3_OP_...), or None, and, if the term is a
+    connective (see _is_connective), the pointers and ids of its parts, else None.
+
+    The term is a pointer of z3's low-level API (z3core), as are the parts.
+    """
+    _, operation, parts = _node(ref, ast)
+    if operation in (z3.Z3_OP_ITE, z3.Z3_OP_EQ, z3.Z3_OP_DISTINCT):
+        # The last part is a branch of an ITE or a term that = or Distinct compares. A
+        # Distinct may have only one part.
+        sort = z3core.Z3_get_sort(ref, parts[-1])
+        if z3core.Z3_get_sort_kind(ref, sort) != z3.Z3_BOOL_SORT:
+            return operation, None
+    elif operation not in _CONNECTIVES:
+        return operation, None
+    return operation, [(part, z3core.Z3_get_ast_id(ref, part)) for part in parts]
 
 
 def _atoms(formula):
@@ -264,6 +284,7 @@ class _Encoder:
         self.variables = {v.name: v for v in spec.variables}
         self.constants, self.indicators, self.definitions, self.links = {}, {}, [], {}
         self.rewritten, self.reasons = {}, {}
+        self.decls = {}
 
     def run(self):
         """Declare the constants and indicators, rewrite every assertion, return the result."""
@@ -309,28 +330,41 @@ class _Encoder:
         """Return expr rewritten in the encoding's context.
 
         A connective is rewritten after its parts. The parts wait on a stack, not in nested
-        calls, so a formula of any depth can be rewritten.
+        calls, so a formula of any depth can be rewritten. The walk uses z3's low-level API
+        (z3core), which is several times faster than z3's Python objects; only the atoms and
+        the rewritten formulas are Python objects.
         """
-        todo = [expr]
+        ref, source, rewritten = expr.ctx_ref(), expr.ctx, self.rewritten
+        root = expr.as_ast()
+        todo = [(root, z3core.Z3_get_ast_id(ref, root), None)]
         while todo:
-            current = todo[-1]
-            key = current.get_id()
-            if key in self.rewritten:
-                todo.pop()
-            elif z3.is_true(current) or z3.is_false(current):
-                self.rewritten[key] = z3.BoolVal(z3.is_true(current), self.ctx)
-            elif _is_connective(current):
-                parts = current.children()
-                waiting = [p for p in parts if p.get_id() not in self.rewritten]
-                if waiting:
-                    todo.extend(waiting)
-                    continue
-                # The same connective, in the encoding's context, over the rewritten parts
-                self.rewritten[key] = current.decl().translate(self.ctx)(
-                    *[self.rewritten[p.get_id()] for p in parts])
+            ast, key, parts = todo.pop()
+            if key in rewritten:
+                continue
+            if parts is not None:
+                rewritten[key] = self._connective(ref, source, ast, parts)
+                continue
+            operation, parts = _connective_parts(ref, ast)
+            if operation == z3.Z3_OP_TRUE or operation == z3.Z3_OP_FALSE:
+                rewritten[key] = z3.BoolVal(operation == z3.Z3_OP_TRUE, self.ctx)
+            elif parts is None:
+                rewritten[key] = self._rewrite_atom(_expr(ast, source))
             else:
-                self.rewritten[key] = self._rewrite_atom(current)
-        return self.rewritten[expr.get_id()]
+                todo.append((ast, key, parts))
+                todo.extend((part, part_key, None) for part, part_key in parts
+                            if part_key not in rewritten)
+        return rewritten[expr.get_id()]
+
+    def _connective(self, ref, source, ast, parts):
+        """Return the same connective as ast, in the encoding's context, over the rewritten
+        parts."""
+        decl = z3core.Z3_get_app_decl(ref, z3core.Z3_to_app(ref, ast))
+        key = z3core.Z3_get_ast_id(ref, z3core.Z3_func_decl_to_ast(ref, decl))
+        if key not in self.decls:
+            self.decls[key] = z3.FuncDeclRef(decl, source).translate(self.ctx)
+        args = (z3.Ast * len(parts))(*[self.rewritten[part_key].as_ast() for _, part_key in parts])
+        return _expr(z3core.Z3_mk_app(self.ctx.ref(), self.decls[key].ast, len(parts), args),
+                     self.ctx)
 
     def _rewrite_atom(self, atom):
         """Return an atom rewritten by the first rule that applies."""

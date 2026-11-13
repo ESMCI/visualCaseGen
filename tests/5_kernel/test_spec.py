@@ -186,9 +186,9 @@ def test_set_cells_are_built_once(monkeypatch):
     per call of assertions()."""
     built, subset_is = [], spec_module._subset_is
 
-    def counted(variable, elements):
+    def counted(variable, elements, tests):
         built.append(elements)
-        return subset_is(variable, elements)
+        return subset_is(variable, elements, tests)
 
     monkeypatch.setattr(spec_module, "_subset_is", counted)
     diagnostics = SomeOfVar("diagnostics", ("mass", "energy"), separator="%")
@@ -288,6 +288,9 @@ DECLARATION_ERRORS = [
          "formula of constraint 'C2'", "constraint with an integer term"),
     case(lambda: Constraint("C3", True, "message"), TypeError, "formula of constraint 'C3'",
          "constraint with True"),
+    case(lambda: Constraint("C4", z3.Bool("b", z3.Context()), "message"), TypeError,
+         "formula of constraint 'C4' must be built in z3's main context",
+         "constraint in another context"),
     case(lambda: Table("t", ("x", "y"), (("0", "0"), ("1",))), SpecError,
          "Table 't', row 1: 1 values for 2 columns", "table row width"),
     case(lambda: Table("t", ("x", "x"), ()), SpecError, r"more than once: \['x'\]",
@@ -428,6 +431,26 @@ SPEC_ERRORS = [
     case(lambda: someof_formula(Has(SET("s"), "zz")), SpecError,
          r"uses SomeOfVar 's' in s\[\"zz\"\]; 'zz' is not one of its values",
          "Has value not a value"),
+    case(lambda: someof_formula(And(Has(SET("s"), "yy"), Has(SET("s"), "zz"))), SpecError,
+         r"uses SomeOfVar 's' in s\[\"yy\"\]; 'yy' is not one of its values",
+         "two Has values not values: the first in printed order"),
+    *[case(lambda formula=formula, guard=guard: flat(
+               [SomeOfVar("s", ("a", "b")), OneOfVar("x", ("a", "b"))],
+               [Constraint("C", And(Has(SET("s"), "a"), S("x") == "a"), "m"),
+                Constraint("D", formula, "m")],
+               [Table("t", ("x",), (("a",),), guard=guard)]),
+           SpecError, match, f"shares a checked subterm: {id}")
+      for formula, guard, match, id in [
+          (Or(And(Has(SET("s"), "a"), S("x") == "a"), SET("s") == set_of("a")), None,
+           r"Constraint 'D' uses SomeOfVar 's' in s == Store\(.*\); a SomeOfVar can appear only",
+           "its own use of a variable"),
+          (Or(And(Has(SET("s"), "a"), S("x") == "a"), S("x") == "zz"), None,
+           "Constraint 'D' uses OneOfVar 'x' in x == \"zz\"; 'zz' is not one of its values",
+           "its own comparison"),
+          (S("x") == "b", Or(And(Has(SET("s"), "a"), S("x") == "a"), S("x") == "zz"),
+           "guard of table 't' uses OneOfVar 'x' in x == \"zz\"; 'zz' is not",
+           "a table guard"),
+      ]],
     case(lambda: someof_formula(S("s") == "a%zz"), SpecError,
          r"uses SomeOfVar 's' in s == \"a%zz\"; 'zz' is not", "joined literal not values"),
     case(lambda: flat([SomeOfVar("s", ("a", "b"), separator="%"), OneOfVar("x", ("0", "1"))],
@@ -745,6 +768,27 @@ def test_assertions_are_normalized():
     by_name = {a.name: a.formula for a in sp.assertions()}
     assert by_name["C"].eq(Implies(x == "1", And(Has(s, "a"), Has(s, "b"))))
     assert by_name["t"].eq(Implies(And(Has(s, "a"), Not(Has(s, "b"))), Or(And(x == "0"))))
+
+
+def test_assertions_that_share_subterms_are_normalized():
+    """A formula is normalized whether or not the formulas before it, which share subterms
+    with it, have a SomeOfVar's text. A table guard that is a constraint's formula is checked
+    and normalized with it."""
+    text, s, x, y = S("s"), SET("s"), S("x"), S("y")
+    shared, with_text = And(x == "1", y == "0"), Implies(x == "0", text == "a")
+    sp = flat([SomeOfVar("s", ("a", "b"), separator="%")] + bits("x", "y"),
+              [Constraint("plain", shared, "m"),
+               Constraint("text after plain", Or(shared, text == "b"), "m"),
+               Constraint("text", with_text, "m"),
+               Constraint("text after text", Or(with_text, y == "1"), "m")],
+              [Table("t", ("y",), (("0",),), guard=shared)])
+    a, b = And(Has(s, "a"), Not(Has(s, "b"))), And(Not(Has(s, "a")), Has(s, "b"))
+    by_name = {a.name: a.formula for a in sp.assertions()}
+    assert by_name["plain"].eq(shared)
+    assert by_name["t"].eq(Implies(shared, Or(And(y == "0"))))
+    assert by_name["text after plain"].eq(Or(shared, b))
+    assert by_name["text"].eq(Implies(x == "0", a))
+    assert by_name["text after text"].eq(Or(Implies(x == "0", a), y == "1"))
 
 
 # The text of a SomeOfVar

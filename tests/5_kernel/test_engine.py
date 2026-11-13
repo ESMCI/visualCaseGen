@@ -13,6 +13,7 @@ from z3 import And, Implies
 from ProConPy.kernel.engine import Engine, Explanation
 from ProConPy.kernel.spec import (
     BoolVar, Constraint, ExternalVar, Has, NumericVar, OneOfVar, SomeOfVar, Spec, Stage, Table,
+    formula_variables,
 )
 
 from test_encoding import model_assignment, random_assignment, random_spec, theory_check
@@ -433,6 +434,46 @@ def test_determined():
     engine.discard_determined()
     assert engine.paired is None
     assert engine.determined([mode == "preset"], agree, "physics") == (True, None)
+
+
+def test_determined_with_atoms_kept_as_written():
+    """The copy of the theory renames the constants of the variables that linking clauses tie
+    to their indicators, also of those linked after the copy is made. With no agreement, such
+    a variable is then not determined."""
+    x = OneOfVar("x", ("a", "ab"))
+    y = OneOfVar("y", ("b", "c"))
+    z = OneOfVar("z", ("p", "pq"))
+    mode = OneOfVar("mode", ("fast", "slow"))
+    rule = Constraint("ab is fast", Implies(z3.Contains(x, y), mode == "fast"), "")
+    with pytest.warns(UserWarning, match="keeps 1 atoms as written"):
+        engine = Engine(flat([x, y, z, mode], constraints=[rule]), max_tuples=1)
+    assert engine.linked == {"x", "y"}
+    answer, values = engine.determined([x == "ab"], [], "x")
+    assert answer is False and set(values) == {"a", "ab"}
+    # A formula outside the theory links z after the copy is made
+    with pytest.warns(UserWarning, match="keeps 1 atoms as written"):
+        assert engine.satisfiable({}, [z3.Contains(z, "q")]) is True
+    assert engine.linked == {"x", "y", "z"}
+    answer, values = engine.determined([], [], "z")
+    assert answer is False and set(values) == {"p", "pq"}
+    assert engine.determined([], [(z3.BoolVal(True), ["z"])], "z") == (True, None)
+
+
+def test_copy_renames_every_constant():
+    """The copy of the theory for determined renames every constant, also those of a
+    NumericVar and a BoolVar in atoms kept as written. A constant left in place would be shared
+    by both copies, and determined could then answer True wrongly."""
+    x, y = OneOfVar("x", ("a", "ab")), OneOfVar("y", ("b", "c"))
+    n, b = NumericVar("n", "int", 0, 5), BoolVar("b")
+    rules = [Constraint("L", Implies(z3.Length(x) + n == 3, b), ""),
+             Constraint("I", Implies(z3.If(b, x, y) == "ab", n == 1), "")]
+    with pytest.warns(UserWarning, match="keeps 2 atoms as written"):
+        engine = Engine(flat([x, y, n, b], rules), max_tuples=1)
+    names = formula_variables(z3.And(list(engine._pairing().assertions())))
+    prefix = engine.encoding.prefix * 2
+    originals = {name for name in names if not name.startswith(prefix)}
+    assert {"x", "y", "n", "b"} <= originals
+    assert {prefix + name for name in originals} <= names
 
 
 def per_option_implied(engine, sigma, name):

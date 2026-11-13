@@ -21,6 +21,7 @@ A regex must consist of branches joined by "|", each branch of literal fragments
 """
 
 import z3
+from z3 import z3core
 
 #: Characters that make a regex fragment more than a literal.
 _SPECIAL = frozenset(".^$*+?{}[]()\\|")
@@ -122,10 +123,23 @@ class _Matcher:
         return state
 
 
+def _is_true(formula):
+    """Return True if a Boolean formula is the literal true.
+
+    This is z3.is_true through z3's low-level API, which is several times faster.
+    """
+    return z3core.Z3_get_bool_value(formula.ctx_ref(), formula.as_ast()) == z3.Z3_L_TRUE
+
+
+def _is_false(formula):
+    """Return True if a Boolean formula is the literal false, as _is_true does for true."""
+    return z3core.Z3_get_bool_value(formula.ctx_ref(), formula.as_ast()) == z3.Z3_L_FALSE
+
+
 def _or(formulas):
     """Return the Or of formulas, leaving out the false ones."""
-    formulas = [f for f in formulas if not z3.is_false(f)]
-    if any(z3.is_true(f) for f in formulas):
+    formulas = [f for f in formulas if not _is_false(f)]
+    if any(_is_true(f) for f in formulas):
         return z3.BoolVal(True)
     if not formulas:
         return z3.BoolVal(False)
@@ -134,11 +148,11 @@ def _or(formulas):
 
 def _and(a, b):
     """Return the And of two formulas, leaving out a true one."""
-    if z3.is_false(a) or z3.is_false(b):
+    if _is_false(a) or _is_false(b):
         return z3.BoolVal(False)
-    if z3.is_true(a):
+    if _is_true(a):
         return b
-    if z3.is_true(b):
+    if _is_true(b):
         return a
     return z3.And(a, b)
 
@@ -207,7 +221,7 @@ def search(regex, parts):
                     else:
                         terms.append(_and(states[state], _or([part[j][1] for j in chosen])))
                 formula = _or(terms)
-                if not z3.is_false(formula):
+                if not _is_false(formula):
                     new[min(targets, key=repr)] = formula
             states = new
         results.append(states.get(matcher.ACCEPT, z3.BoolVal(False)))
@@ -248,7 +262,7 @@ def blank_wins(rules, blank):
     blank : value
         The value that stands for no value, e.g., "null".
     """
-    rules = [(c, v) for c, v in rules if not z3.is_false(c)]
+    rules = [(c, v) for c, v in rules if not _is_false(c)]
     lasts = last_holding([c for c, _ in rules])
     return _or([last for (_, value), last in zip(rules, lasts) if value == blank])
 
@@ -273,10 +287,10 @@ def resolved(variable, rules, explicit, blank):
     blank : value
         The value that stands for no value, e.g., "null".
     """
-    rules = [(c, v) for c, v in rules if not z3.is_false(c)]
+    rules = [(c, v) for c, v in rules if not _is_false(c)]
     if explicit is not None:
         wins = blank_wins(rules, blank)
-        if z3.is_false(wins):
+        if _is_false(wins):
             return variable == explicit
         return z3.If(wins, variable == blank, variable == explicit)
     formula = variable == blank

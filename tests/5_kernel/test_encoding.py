@@ -165,6 +165,13 @@ def test_rule_split_into_cases_without_one_of_vars():
     assert len(encoding.definitions) == 0
 
 
+def test_distinct_of_one_term(xyz):
+    """A Distinct of one term holds, for a term of any sort."""
+    x, b = xyz[0], BoolVar("b")
+    assert_truth_table(z3.Distinct(x), [(x, x.values)], max_tuples=1)
+    assert_truth_table(z3.Distinct(z3.Not(b)), [(b, (True, False))])
+
+
 def test_rule_kept_as_written_with_linking_clauses(xyz):
     x, y, z = xyz
     atom = z3.Contains(x, y)

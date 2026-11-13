@@ -69,7 +69,7 @@ from fractions import Fraction
 import z3
 
 from ._encoding import MAX_TUPLES, encode
-from .spec import BoolVar, ExternalVar, NumericVar, OneOfVar, SomeOfVar, _formula_parts
+from .spec import BoolVar, ExternalVar, NumericVar, OneOfVar, SomeOfVar
 
 #: The default time limit of each check, in milliseconds.
 TIMEOUT_MS = 1_000
@@ -122,6 +122,8 @@ class Engine:
         self.solver = self._solver(self.formulas)
         self.explainer = None
         self.paired = None
+        # The formula that a variable takes the same value in both copies (see _same), by name
+        self.same = {}
         if self.encoding.kept:
             names = sorted({f"{k.kind} {k.name!r}" for k in self.encoding.kept})
             warnings.warn(f"The encoding keeps {len(self.encoding.kept)} atoms as written, in "
@@ -350,21 +352,34 @@ class Engine:
         """Return the solver for determined, with the theory and its renamed copy."""
         if self.paired is None:
             self.paired = self._solver(self.formulas)
-            self.paired.add([self._copy(f) for f in
-                             list(self.encoding.definitions) + self.links + self.formulas])
+            self.paired.add(self._copy(list(self.encoding.definitions) + self.links
+                                       + self.formulas))
         return self.paired
 
-    def _copy(self, formula):
-        """Return the formula with each constant replaced by its copy.
+    def _copy(self, formulas):
+        """Return the formulas with each constant replaced by its copy (see _copy_of).
 
-        The copy of a constant is named with the encoding's prefix twice, e.g., !!physics for
-        physics and !!!physics="simple" for !physics="simple". No variable or indicator name
-        starts with it, so a copy never takes the name of another constant.
+        The constants are those of the NumericVars and BoolVars, the indicators, and the
+        constants of the variables that linking clauses tie to their indicators. All formulas
+        are renamed in one call of z3's substitute.
         """
-        prefix = self.encoding.prefix * 2
-        pairs = [(c, z3.Const(f"{prefix}{c.decl().name()}", c.sort()))
-                 for c in _formula_parts(formula)[0]]
-        return z3.substitute(formula, *pairs) if pairs else formula
+        constants = (list(self.encoding.constants.values())
+                     + list(self.encoding.indicators.values())
+                     + [self.spec.variable(name).translate(self.ctx)
+                        for name in sorted(self.linked)])
+        pairs = [(c, self._copy_of(c)) for c in constants]
+        if len(formulas) < 2:
+            return [z3.substitute(f, *pairs) for f in formulas]
+        return z3.substitute(z3.And(formulas), *pairs).children()
+
+    def _copy_of(self, constant):
+        """Return the copy of a constant.
+
+        The copy is named with the encoding's prefix twice, e.g., !!physics for physics and
+        !!!physics="simple" for !physics="simple". No variable or indicator name starts with
+        it, so a copy never takes the name of another constant.
+        """
+        return z3.Const(f"{self.encoding.prefix * 2}{constant.decl().name()}", constant.sort())
 
     def _terms(self, name):
         """Return the constants and indicators that hold the value of a variable."""
@@ -375,7 +390,9 @@ class Engine:
 
     def _same(self, name):
         """Return the formula that a variable takes the same value in both copies."""
-        return z3.And([term == self._copy(term) for term in self._terms(name)])
+        if name not in self.same:
+            self.same[name] = z3.And([term == self._copy_of(term) for term in self._terms(name)])
+        return self.same[name]
 
     def _value(self, model, name, copy=False):
         """Return the value of a variable in a model, as in the spec, or None for a number that
@@ -386,7 +403,7 @@ class Engine:
         variable = self.spec.variable(name)
         terms = self._terms(name)
         if copy:
-            terms = [self._copy(term) for term in terms]
+            terms = [self._copy_of(term) for term in terms]
         values = [model.eval(term, model_completion=True) for term in terms]
         if isinstance(variable, OneOfVar):
             return next((v for v, value in zip(variable.values, values) if z3.is_true(value)),
@@ -448,7 +465,7 @@ class Engine:
                     if solver is not None:
                         solver.add(clause)
                 if self.paired is not None:
-                    self.paired.add(clause, self._copy(clause))
+                    self.paired.add(clause, *self._copy([clause]))
         return rewritten
 
     def _assumptions(self, sigma, name=None, value=None):

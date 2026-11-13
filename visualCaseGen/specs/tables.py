@@ -64,13 +64,13 @@ def long_name_parts(variables):
 
 
 class _Builder:
-    """The formulas that the tables share: compiled regexes, default-grid rules and
-    provenance strings, each built once."""
+    """The formulas that the tables share: compiled regexes, default-grid rules, resolved grids
+    and provenance strings, each built once."""
 
     def __init__(self, catalog, variables):
         self.catalog, self.v = catalog, variables
         self.parts = long_name_parts(variables)
-        self._searches, self._provenances = {}, {}
+        self._searches, self._provenances, self._rules, self._resolved = {}, {}, {}, {}
 
     def search(self, regex):
         """Return the formula that the compset long name matches a regex."""
@@ -80,8 +80,18 @@ class _Builder:
 
     def rules(self, grid):
         """Return the default-grid rules of one of CIME's grid names, as (formula, value)."""
-        return [(self.search(rx), value) for name, rx, value in self.catalog.defaults
-                if name == grid]
+        if grid not in self._rules:
+            self._rules[grid] = [(self.search(rx), value)
+                                 for name, rx, value in self.catalog.defaults if name == grid]
+        return self._rules[grid]
+
+    def resolved(self, name, grid, explicit):
+        """Return resolved(...) for a grid variable, the rules of one of CIME's grid names and
+        an explicit grid or None."""
+        key = (name, grid, explicit)
+        if key not in self._resolved:
+            self._resolved[key] = resolved(self.v[name], self.rules(grid), explicit, NULL)
+        return self._resolved[key]
 
     def provenance(self, paths):
         """Return the provenance of rows read from files."""
@@ -113,15 +123,14 @@ class _Builder:
     def grids(self, explicit, mask):
         """Return, for each grid variable, the formula that it takes the grid that CIME
         resolves for explicit grids (by CIME's grid name) and a mask grid or None."""
-        v, result = self.v, {}
+        result = {}
         for grid, names in GRID_VARIABLES.items():
             for name in names:
-                result[name] = resolved(v[name], self.rules(grid), explicit.get(grid), NULL)
+                result[name] = self.resolved(name, grid, explicit.get(grid))
         if mask is not None:
-            result["MASK_GRID"] = v["MASK_GRID"] == mask
+            result["MASK_GRID"] = self.v["MASK_GRID"] == mask
         else:
-            result["MASK_GRID"] = resolved(v["MASK_GRID"], self.rules("ocnice"),
-                                           explicit.get("ocnice"), NULL)
+            result["MASK_GRID"] = self.resolved("MASK_GRID", "ocnice", explicit.get("ocnice"))
         return result
 
 
