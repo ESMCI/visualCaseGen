@@ -1,12 +1,10 @@
-import os
 from ipywidgets import HBox, VBox, Button, Output, Label
-from pathlib import Path
 
 from ProConPy.out_handler import handler as owh
 from ProConPy.config_var import cvars
 from ProConPy.dialog import alert_warning
-from mom6_forge import mapping
-from visualCaseGen.custom_widget_types.mom6_forge_launcher import MOM6ForgeLauncher
+from visualCaseGen.custom_widget_types.cvars_config import CvarsConfig
+from visualCaseGen.tools import runoff_map
 
 class RunoffMappingGenerator(VBox):
     """Widget to generate runoff to ocean mapping for custom grids.
@@ -90,16 +88,7 @@ class RunoffMappingGenerator(VBox):
         """Check if there exists a standard mapping between the selected
         runoff grid and the custom ocean grid.
         """
-        if cvars["OCN_GRID_MODE"].value != "Standard":
-           return False
-
-        rof_grid = cvars["CUSTOM_ROF_GRID"].value
-        ocn_grid = cvars["CUSTOM_OCN_GRID"].value
-
-        if ocn_grid in self.cime.maps[rof_grid]:
-            return True
-
-        return False
+        return runoff_map.standard_map_exists(CvarsConfig(), self.cime)
 
     @owh.out.capture()
     def on_btn_use_standard_clicked(self, b):
@@ -119,31 +108,6 @@ class RunoffMappingGenerator(VBox):
         self._generate_new_dialog.layout.display = "none"
         cvars["ROF_OCN_MAPPING_STATUS"].value = "Standard"
 
-
-    def get_rof_grid_and_mesh(self):
-        """Return the runoff grid name and mesh path."""
-
-        rof_grid = cvars["CUSTOM_ROF_GRID"].value
-        rof_mesh_path = self.cime.get_mesh_path("rof", rof_grid)
-        return rof_grid, rof_mesh_path
-
-    def get_ocn_grid_and_mesh(self):
-        """Return the ocean grid name and mesh path."""
-
-        ocn_grid_mode = cvars["OCN_GRID_MODE"].value
-
-        match ocn_grid_mode:
-            case "Standard":
-                ocn_grid = cvars["CUSTOM_OCN_GRID"].value
-                ocn_mesh_path = self.cime.get_mesh_path("ocnice", ocn_grid)
-            case "Create New":
-                ocn_grid = cvars["CUSTOM_OCN_GRID_NAME"].value
-                ocn_mesh_path = MOM6ForgeLauncher.esmf_mesh_file_path()
-            case _:
-                assert False, f"Unsupported OCN_GRID_MODE: {ocn_grid_mode}"
-
-        return ocn_grid, ocn_mesh_path
-
     def on_btn_generate_new_clicked(self, b):
         """Handler for the 'Generate New Map' button click event.
         Sets the ROF_OCN_MAPPING_STATUS variable to indicate that
@@ -159,8 +123,8 @@ class RunoffMappingGenerator(VBox):
 
         # Suggest default values for RMAX and FOLD if not set
         if rmax is None and fold is None:
-            _, ocn_mesh_path = self.get_ocn_grid_and_mesh()
-            suggested_rmax, suggested_fold = mapping.get_suggested_smoothing_params(ocn_mesh_path)
+            suggested_rmax, suggested_fold = runoff_map.suggested_smoothing(
+                CvarsConfig(), self.cime)
 
             cvars["ROF_OCN_MAPPING_RMAX"].value = suggested_rmax
             cvars["ROF_OCN_MAPPING_FOLD"].value = suggested_fold
@@ -185,52 +149,19 @@ class RunoffMappingGenerator(VBox):
             alert_warning("Please specify a valid FOLD value.")
             return
 
-        rof_grid, rof_mesh_path = self.get_rof_grid_and_mesh()
-        ocn_grid, ocn_mesh_path = self.get_ocn_grid_and_mesh()
-
         try:
             # disable the widget ahead of running the mapping generator
             self.disabled = True
 
-            mapping_file_prefix = f"{rof_grid}_to_{ocn_grid}_map"
-            output_dir = RunoffMappingGenerator.mapping_dir()
-
             # Run the mapping generator
             with self._out:
-                mapping.gen_rof_maps(
-                    rof_mesh_path=rof_mesh_path,
-                    ocn_mesh_path=ocn_mesh_path,
-                    output_dir=output_dir,
-                    mapping_file_prefix=mapping_file_prefix,
-                    rmax=rmax,
-                    fold=fold
-                )
-            
-            nn_map_filepath = mapping.get_nn_map_filepath(
-                mapping_file_prefix=mapping_file_prefix,
-                output_dir=output_dir,
-            )
-
-            nnsm_map_filepath = mapping.get_smoothed_map_filepath(
-                mapping_file_prefix=mapping_file_prefix,
-                output_dir=output_dir,
-                rmax=rmax,
-                fold=fold
-            )
+                status = runoff_map.generate(CvarsConfig(), self.cime, rmax, fold)
 
             # Set the mapping status to CUSTOM after successful generation
-            cvars["ROF_OCN_MAPPING_STATUS"].value = f"CUSTOM:{nn_map_filepath},{nnsm_map_filepath}"
+            cvars["ROF_OCN_MAPPING_STATUS"].value = status
 
         except Exception as e:
             alert_warning(
                 f"An error occurred while generating the mapping: {e}"
             )
             self.disabled = False
-
-
-    @staticmethod
-    def mapping_dir():
-        custom_grid_path = cvars["CUSTOM_GRID_PATH"].value
-        mapping_dir = Path(custom_grid_path) / "mapping"
-        os.makedirs(mapping_dir, exist_ok=True)
-        return mapping_dir

@@ -384,7 +384,7 @@ class View(_Observed):
 
     # Changes from a frontend
 
-    def check(self, value):
+    def check(self, value, reopened=False):
         """Return the result that apply(value) would give, without changing the session.
 
         Settling is not run, so apply can still be refused as undecided when it meets a guard
@@ -394,15 +394,20 @@ class View(_Observed):
         ----------
         value : str, int, float, bool, frozenset or None
             The value, as in the spec. For a SomeOfVar, a whole set, e.g., a draft.
+        reopened : bool
+            True to check a variable of a closed stage as apply would once the stage is
+            reopened, e.g., before asking the user whether to reopen it. The answer is the
+            same before and after reopening, since a query assumes only the stages before the
+            variable's stage and the other choices in its stage, which reopening keeps.
         """
         status = self.status
         if status is None:
             return Result(False, NOT_ACTIVE, f"Variable {self.name!r} is in no stage, so it "
                                              f"cannot be set.")
-        if status == "closed":
+        if status == "closed" and not reopened:
             return Result(False, NOT_ACTIVE, f"Variable {self.name!r} cannot be set now: its "
                                              f"stage {self.stage!r} is closed. Reopen it first.")
-        if status != "active":
+        if status not in ("active", "closed"):
             return Result(False, NOT_ACTIVE, f"Variable {self.name!r} cannot be set now: its "
                                              f"stage {self.stage!r} is {status}.")
         if value is None:

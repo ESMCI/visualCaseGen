@@ -1,0 +1,67 @@
+[01;96mCreating case...[0m
+
+[01;96mRunning the create_newcase tool with the following command:[0m
+
+<tmp>/cime/scripts/create_newcase --compset I1850Clm50SpG --res USER_RES --case <tmp>/case --machine casper --run-unsupported --handle-preexisting-dirs a --non-local 
+
+• Updating case xml variables to include newly generated ocean grid "panama" with the following properties:
+ nx: 60, ny: 30. ocean mesh: <tmp>/mygrid/ocn/ESMF_mesh_panama_ab12cd.nc.[0m
+
+./xmlchange OCN_GRID=panama --non-local
+./xmlchange OCN_NX=60 --non-local
+./xmlchange OCN_NY=30 --non-local
+./xmlchange OCN_DOMAIN_MESH=<tmp>/mygrid/ocn/ESMF_mesh_panama_ab12cd.nc --non-local
+./xmlchange ICE_GRID=panama --non-local
+./xmlchange ICE_NX=60 --non-local
+./xmlchange ICE_NY=30 --non-local
+./xmlchange ICE_DOMAIN_MESH=<tmp>/mygrid/ocn/ESMF_mesh_panama_ab12cd.nc --non-local
+./xmlchange WAV_GRID=wgx3v7 --non-local
+./xmlchange WAV_DOMAIN_MESH=/meshes/wav/wgx3v7.nc --non-local
+./xmlchange MASK_MESH=<tmp>/mygrid/ocn/ESMF_mesh_panama_ab12cd.nc --non-local
+./xmlchange ATM_GRID=0.9x1.25 --non-local
+./xmlchange LND_GRID=0.9x1.25 --non-local
+./xmlchange ATM_DOMAIN_MESH=/meshes/atm/0.9x1.25.nc --non-local
+./xmlchange LND_DOMAIN_MESH=/meshes/lnd/0.9x1.25.nc --non-local
+./xmlchange ROF_GRID=r05 --non-local
+./xmlchange ROF_DOMAIN_MESH=/meshes/rof/r05.nc --non-local
+./xmlchange GLC_GRID=gris20 --non-local
+[01;96mNavigating to the case directory:[0m
+
+cd <tmp>/case
+
+[01;96mApply NTASK grid xml changes:[0m
+
+./xmlchange NTASKS_OCN=6 --non-local
+[01;96mRunning the case.setup script with the following command:[0m
+
+./case.setup --non-local
+
+[01;96mAdding parameter changes to user_nl_mom:[0m
+
+  ! Custom Horizonal Grid, Topography, and Vertical Grid
+  INPUTDIR = <tmp>/mygrid/ocn
+  TRIPOLAR_N = False
+  REENTRANT_X = True
+  REENTRANT_Y = False
+  NIGLOBAL = 60
+  NJGLOBAL = 30
+  GRID_CONFIG = mosaic
+  GRID_FILE = ocean_hgrid_panama_ab12cd.nc
+  TOPO_CONFIG = file
+  TOPO_FILE = ocean_topog_panama_ab12cd.nc
+  MAXIMUM_DEPTH = 2000.0
+  MINIMUM_DEPTH = 10.0
+  NK = 20
+  COORD_CONFIG = none
+  ALE_COORDINATE_CONFIG = FILE:ocean_vgrid_panama_ab12cd.nc
+  REGRIDDING_COORDINATE_MODE = Z*
+
+  ! Timesteps (based on grid resolution)
+  DT = 1800.0
+  DT_THERM = 1800.0
+
+  ! Simple Initial Conditions
+  TS_CONFIG = fit
+  T_REF = 10.0
+  FIT_SALINITY = True
+

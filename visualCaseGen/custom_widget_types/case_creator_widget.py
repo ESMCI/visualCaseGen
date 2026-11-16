@@ -6,14 +6,18 @@ from ProConPy.config_var import cvars
 from ProConPy.dialog import alert_error
 from visualCaseGen.custom_widget_types.case_creator import CaseCreator, ERROR, RESET
 
-class CaseCreatorWidget(VBox, CaseCreator):
-    """A widget for creating a new case and applying initial modifications to it."""
+class CaseCreatorWidget(VBox):
+    """A widget for creating a new case and applying initial modifications to it. The case
+    creator it holds does the work and prints to the widget's output."""
 
     def __init__(self, cime, **kwargs):
         """Initialize the CaseCreator widget."""
 
         VBox.__init__(self, **kwargs)
-        CaseCreator.__init__(self, cime, Output())
+        self._cime = cime
+        self._out = Output()
+        #: The case creator, which prints to the widget's output.
+        self.case_creator = CaseCreator(cime, self._out)
 
         cvars["CASEROOT"].observe(
             self._on_caseroot_change, names="value", type="change"
@@ -55,6 +59,14 @@ class CaseCreatorWidget(VBox, CaseCreator):
         if cvars["CASE_CREATOR_STATUS"].value != "OK":
             # clear only if the case creator wasn't completed
             self._out.clear_output()
+
+    def create_case(self, do_exec):
+        """Create the case, or with do_exec False show its commands (see CaseCreator)."""
+        self.case_creator.create_case(do_exec)
+
+    def revert_launch(self, do_exec=True):
+        """Put back the ccs_config files after a failed creation (see CaseCreator)."""
+        self.case_creator.revert_launch(do_exec)
 
     def _on_caseroot_change(self, change):
         """This function is called when the caseroot changes. It resets the output widget."""

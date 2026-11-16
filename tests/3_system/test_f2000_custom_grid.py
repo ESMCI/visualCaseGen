@@ -19,14 +19,8 @@ from visualCaseGen.specs.relational_constraints import get_relational_constraint
 from visualCaseGen.custom_widget_types.clm_modifier_launcher import MeshMaskModifierLauncher, FsurdatModifierLauncher
 from visualCaseGen.custom_widget_types.case_creator_widget import CaseCreatorWidget
 from visualCaseGen.custom_widget_types.mom6_forge_launcher import MOM6ForgeLauncher
-from tests.utils import safe_create_case
+from tests.utils import pick_runoff_grid_r05, safe_create_case
 
-
-# do not show logger output
-import logging
-
-logger = logging.getLogger()
-logger.setLevel(logging.CRITICAL)
 
 base_temp_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "temp"))
 
@@ -159,8 +153,7 @@ def construct_custom_res_from_std_grids(cime):
         assert Stage.active().title.startswith("Land Grid")
         cvars["CUSTOM_LND_GRID"].value = "0.9x1.25"
 
-        assert Stage.active().title.startswith("Runoff Grid")
-        cvars["CUSTOM_ROF_GRID"].value = "r05"
+        pick_runoff_grid_r05()
 
         assert Stage.active().title.startswith("3. Launch")
         launch_stage = Stage.active()
@@ -251,8 +244,7 @@ def construct_custom_res_from_modified_clm_grid(cime):
         # click the "Run Surface Data Modifier" button
         fsurdat_modifier_launcher._on_launch_clicked(b=None)
 
-        assert Stage.active().title.startswith("Runoff Grid")
-        cvars["CUSTOM_ROF_GRID"].value = "r05"
+        pick_runoff_grid_r05()
 
         assert Stage.active().title.startswith("3. Launch")
         launch_stage = Stage.active()
@@ -278,27 +270,23 @@ def construct_custom_res_from_modified_clm_grid(cime):
         shutil.rmtree(temp_case_path)
 
 def construct_custom_res_from_new_mom6_grid_modified_clm_grid(cime):
-    """This auxiliary function constructs a custom resolution from 4x5 com grids but
-    with modified lnd mask and fsurdat datasets"""
+    """Construct a custom resolution with the coarsest atmosphere grid that B1850C_LTso offers
+    (ne16np4.pg3), a new MOM6 grid, and a land grid modified from 0.9x1.25, the coarsest
+    latitude-longitude land grid offered with MOM6, whose fsurdat area is given by a land mask
+    file on that grid. The runoff to ocean map is skipped, and the wave grid is standard."""
 
-    # Create a custom grid
     assert Stage.active().title.startswith("2. Grid")
     cvars["GRID_MODE"].value = "Custom"
-
-    # Set the custom grid path
     assert Stage.active().title.startswith("Custom Grid")
 
     with tempfile.TemporaryDirectory(dir=base_temp_dir) as temp_grid_path:
 
         cvars["CUSTOM_GRID_PATH"].value = temp_grid_path
-
-        # Set CAM grid
-        cvars["CUSTOM_ATM_GRID"].value = "4x5"
+        cvars["CUSTOM_ATM_GRID"].value = "ne16np4.pg3"
 
         assert Stage.active().title.startswith("Ocean Grid Mode")
         cvars["OCN_GRID_MODE"].value = "Create New"
 
-        # Set the custom ocean grid properties
         assert Stage.active().title.startswith("Custom Ocean")
         cvars["OCN_GRID_EXTENT"].value = "Global"
         cvars["OCN_CYCLIC_X"].value = "True"
@@ -308,95 +296,71 @@ def construct_custom_res_from_new_mom6_grid_modified_clm_grid(cime):
         cvars["OCN_LENY"].value = 160.0
         cvars["CUSTOM_OCN_GRID_NAME"].value = "custom_ocn_grid"
 
-        # now launch the mom6_forge notebook
-
         mom6_forge_launcher_widget = Stage.active()._widget._main_body.children[-1]
         assert isinstance(mom6_forge_launcher_widget, MOM6ForgeLauncher)
-
-        # After setting all the required parameters, the launch button should be enabled
         assert mom6_forge_launcher_widget._btn_launch_mom6_forge.disabled is False
-
-        # *Click* the launch button
         mom6_forge_launcher_widget._on_btn_launch_clicked(b=None)
 
-        # The confirm button should be visible:
-        assert (
-            mom6_forge_launcher_widget._btn_confirm_completion.layout.display != "none"
-        )
-
-        # now, programmatically run the notebook
+        # Run the notebook, as the user does
         import nbformat
-        from nbconvert.preprocessors import ExecutePreprocessor, CellExecutionError
-
-        # find the only mom6_forge_*.ipynb file in the mom6_forge_notebooks directory
-        ocn_grid_name = cvars['CUSTOM_OCN_GRID_NAME'].value
+        from nbconvert.preprocessors import ExecutePreprocessor
+        ocn_grid_name = cvars["CUSTOM_OCN_GRID_NAME"].value
         nb_files = list(Path("mom6_forge_notebooks").glob(f"mom6_forge_{ocn_grid_name}*.ipynb"))
         assert len(nb_files) == 1, "Expected only one mom6_forge notebook file"
         nb_path = nb_files[0]
-
-        with open(nb_path, "r") as f:
-            nb = nbformat.read(f, as_version=4)
-            ep = ExecutePreprocessor(timeout=600, kernel_name="python3")
-            try:
-                ep.preprocess(nb, {"metadata": {"path": str(nb_path.parent)}})
-            except CellExecutionError:
-                msg = f"Error executing the notebook {nb_path}"
-                print(msg)
-                raise
-
-        # confirm completion:
+        nb = nbformat.read(nb_path, as_version=4)
+        ExecutePreprocessor(timeout=600, kernel_name="python3").preprocess(
+            nb, {"metadata": {"path": str(nb_path.parent)}})
         Stage.active()._proceed()
+
+        assert Stage.active().title.startswith("New Ocean Grid Initial Conditions")
+        cvars["OCN_IC_MODE"].value = "Simple"
+        assert Stage.active().title.startswith("Simple Initial Conditions")
+        cvars["T_REF"].value = 10.0
 
         assert Stage.active().title.startswith("Land Grid Mode")
         cvars["LND_GRID_MODE"].value = "Modified"
-
         assert Stage.active().title.startswith("Base Land Grid")
-        cvars["CUSTOM_LND_GRID"].value = "4x5"
+        cvars["CUSTOM_LND_GRID"].value = "0.9x1.25"
 
+        # With MOM6, the ocean grid gives the land mask, so only fsurdat is modified
         assert Stage.active().title.startswith("fsurdat")
         assert cvars["INPUT_FSURDAT"].value is not None, "INPUT_FSURDAT should be auto-filled"
-        cvars["FSURDAT_AREA_SPEC"].value = "mask_file:/glade/work/altuntas/cesm.input/vcg/mask_fillIO_f45.nc"
+        cvars["FSURDAT_AREA_SPEC"].value = \
+            "mask_file:/glade/work/altuntas/cesm.input/vcg/mask_fillIO.nc"
         cvars["FSURDAT_IDEALIZED"].value = "True"
         cvars["LND_DOM_PFT"].value = 14
         cvars["LND_SOIL_COLOR"].value = 10
         cvars["LND_STD_ELEV"].value = 0.0
         cvars["LND_MAX_SAT_AREA"].value = 0.0
         cvars["LND_INCLUDE_NONVEG"].value = "True"
-        assert cvars["FSURDAT_MATRIX"]._widget.value is not None, "FSURDAT_MATRIX should be auto-filled"
-
         fsurdat_modifier_launcher = Stage.active()._widget._main_body.children[-1]
         assert isinstance(fsurdat_modifier_launcher, FsurdatModifierLauncher)
-
-        # click the "Run Surface Data Modifier" button
         fsurdat_modifier_launcher._on_launch_clicked(b=None)
 
-        assert Stage.active().title.startswith("Runoff Grid")
-        cvars["CUSTOM_ROF_GRID"].value = "r05"
+        pick_runoff_grid_r05()
+
+        # The flat bathymetry has no coast, so no runoff map can be made
+        assert Stage.active().title.startswith("Runoff to Ocean Mapping")
+        cvars["ROF_OCN_MAPPING_STATUS"].value = "skip"
+
+        assert Stage.active().title.startswith("Wave Grid Mode")
+        cvars["WAV_GRID_MODE"].value = "Standard"
+        assert Stage.active().title.startswith("Wave Grid")
+        cvars["CUSTOM_WAV_GRID"].value = "wgx3v7"
 
         assert Stage.active().title.startswith("3. Launch")
         launch_stage = Stage.active()
-
         with tempfile.TemporaryDirectory(dir=base_temp_dir) as temp_case_path:
             pass    # immediately remove the random temporary directory,
                     # which will become the caseroot directory below
-
         cvars["CASEROOT"].value = temp_case_path
-
         case_creator = launch_stage._widget._main_body.children[-1]
         assert isinstance(case_creator, CaseCreatorWidget)
-
         cvars["PROJECT"].value = "12345"
-
-        # *Click* the create_case button
         safe_create_case(cime.srcroot, case_creator)
-        
-        # sleep for a bit to allow the case to be created
         time.sleep(5)
-                
-        # remove mom6_forge notebook belonging to the test_grid:
         os.remove(nb_path)
-        
-        # remove the caseroot directory
         shutil.rmtree(temp_case_path)
 
 
@@ -434,10 +398,11 @@ def test_custom_f2000_modified_clm_grid():
     construct_custom_f2000_compset()
     construct_custom_res_from_modified_clm_grid(cime)
 
+
 @pytest.mark.slow
 def test_custom_f2000_new_mom6_grid_modified_clm_grid():
-    """Test custom F2000climo compset with a custom resolution including a new MOM6 grid
-    and 4x5-based modified land mask and fsurdat datasets."""
+    """Test the standard B1850C_LTso compset with a custom resolution including a new MOM6 grid
+    and a land grid modified from 0.9x1.25, with a land mask file for the fsurdat area."""
 
     cime = initialize_vcg()
     machine = cime.machine

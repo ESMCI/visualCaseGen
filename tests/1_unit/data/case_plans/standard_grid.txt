@@ -1,0 +1,14 @@
+[01;96mCreating case...[0m
+
+[01;96mRunning the create_newcase tool with the following command:[0m
+
+<tmp>/cime/scripts/create_newcase --compset B1850 --res f09_g17 --case <tmp>/case --machine derecho --run-unsupported --handle-preexisting-dirs a --pecount M --project P0001 --ninst 2 
+
+[01;96mNavigating to the case directory:[0m
+
+cd <tmp>/case
+
+[01;96mRunning the case.setup script with the following command:[0m
+
+./case.setup
+

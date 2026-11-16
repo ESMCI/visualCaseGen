@@ -1,15 +1,14 @@
-import os
 import logging
-import uuid
-import nbformat as nbf
 from IPython.display import display, Javascript
-from pathlib import Path
 from ipywidgets import VBox, Button, Output
 
 from ProConPy.out_handler import handler as owh
 from ProConPy.dialog import alert_warning
 from ProConPy.config_var import cvars
 from ProConPy.stage import Stage
+from visualCaseGen import custom_grid_layout as layout
+from visualCaseGen.custom_widget_types.cvars_config import CvarsConfig
+from visualCaseGen.tools import mom6_forge
 
 logger = logging.getLogger("\t" + __name__.split(".")[-1])
 
@@ -23,16 +22,7 @@ class MOM6ForgeLauncher(VBox):
         super().__init__(*args, **kwargs)
 
         cvars['MB_ATTEMPT_ID'].value = None
-        self.required_mom6_forge_vars = [
-            cvars["CUSTOM_GRID_PATH"],
-            cvars["OCN_GRID_MODE"],
-            cvars["OCN_NX"],
-            cvars["OCN_NY"],
-            cvars["OCN_LENX"],
-            cvars["OCN_LENY"],
-            cvars["OCN_CYCLIC_X"],
-            cvars["CUSTOM_OCN_GRID_NAME"],
-        ]
+        self.required_mom6_forge_vars = [cvars[name] for name in mom6_forge.INPUTS]
 
         # observe changes in the required variables
         for var in self.required_mom6_forge_vars:
@@ -79,20 +69,7 @@ class MOM6ForgeLauncher(VBox):
     @staticmethod
     def get_custom_ocn_grid_path():
         """Return the path to the directory where the custom ocean grid files are to be stored."""
-        custom_grid_path = cvars["CUSTOM_GRID_PATH"].value
-        return Path(custom_grid_path) / "ocn"
-
-    @staticmethod
-    def get_custom_ice_grid_path():
-        """Return the path to the directory where the custom CICE grid file is to be stored."""
-        custom_grid_path = cvars["CUSTOM_GRID_PATH"].value
-        return Path(custom_grid_path) / "ice"
-
-    @staticmethod
-    def get_custom_wav_grid_path():
-        """Return the path to the directory where the custom WW3 input files are to be stored."""
-        custom_grid_path = cvars["CUSTOM_GRID_PATH"].value
-        return Path(custom_grid_path) / "wav"
+        return layout.ocn_dir(cvars["CUSTOM_GRID_PATH"].value)
 
     def _on_required_var_change(self, change):
         """If any of the required variables are changed, reset the attempt id and mom6_forge_status."""
@@ -119,15 +96,13 @@ class MOM6ForgeLauncher(VBox):
             return
 
         # Reset the attempt_id and mom6_forge_status
-        new_attempt_id = str(uuid.uuid1())[:6]
+        new_attempt_id = mom6_forge.new_attempt_id()
         cvars['MB_ATTEMPT_ID'].value = new_attempt_id
         cvars["MOM6_BATHY_STATUS"].value = None
 
         # Determine the path to the new notebook
         custom_ocn_grid_name = cvars["CUSTOM_OCN_GRID_NAME"].value
-        nb_path = (
-            Path("mom6_forge_notebooks") / f"mom6_forge_{custom_ocn_grid_name}_{new_attempt_id}.ipynb"
-        )
+        nb_path = layout.notebook_file(custom_ocn_grid_name, new_attempt_id)
 
         # Launch the mom6_forge notebook
         self._launch_mom6_forge(nb_path)
@@ -174,15 +149,7 @@ class MOM6ForgeLauncher(VBox):
         )
 
         # See if all required files are created:
-        mom6_supergrid_file = MOM6ForgeLauncher.supergrid_file_path()
-        mom6_topog_file = MOM6ForgeLauncher.topo_file_path()
-        esmf_mesh_file = MOM6ForgeLauncher.esmf_mesh_file_path()
-        cice_grid_file = MOM6ForgeLauncher.cice_grid_file_path()
-        required_files = [mom6_supergrid_file, mom6_topog_file, esmf_mesh_file]
-        if "CICE" in cvars["COMP_ICE_PHYS"].value:
-            required_files.append(cice_grid_file)
-
-        for file in required_files:
+        for file in mom6_forge.required_files(CvarsConfig()):
             if not file.exists():
                 alert_warning(warning_msg + f"{file}")
                 return
@@ -198,184 +165,8 @@ class MOM6ForgeLauncher(VBox):
     def _launch_mom6_forge(self, nb_filepath):
         """Generate a new mom6_forge notebook and open it in a new tab. This method gets called when
         the user clicks the "Launch mom6_forge" button."""
-        nb = MOM6ForgeLauncher._create_notebook_object()
-        MOM6ForgeLauncher._write_notebook(nb, nb_filepath)
+        mom6_forge.write_notebook(mom6_forge.notebook(CvarsConfig()), nb_filepath)
         MOM6ForgeLauncher._open_notebook_in_browser(nb_filepath)
-
-    @staticmethod
-    def _create_notebook_object():
-        """Create a mom6_forge notebook object based on the current values of the required variables.
-
-        Returns
-        -------
-        nb : nbformat.notebooknode.NotebookNode
-            A new notebook object with the required cells to create a new ocean grid and bathymetry.
-        """
-
-        ocn_grid_mode = cvars["OCN_GRID_MODE"].value
-        nx = cvars["OCN_NX"].value
-        ny = cvars["OCN_NY"].value
-        lenx = cvars["OCN_LENX"].value
-        leny = cvars["OCN_LENY"].value
-        cyclic_x = cvars["OCN_CYCLIC_X"].value
-        ocn_grid_name = cvars["CUSTOM_OCN_GRID_NAME"].value
-        attempt_id = cvars['MB_ATTEMPT_ID'].value
-
-        # if custom_grid_path doesn't exist, create it:
-        custom_ocn_grid_path = MOM6ForgeLauncher.get_custom_ocn_grid_path()
-        os.makedirs(custom_ocn_grid_path, exist_ok=True)
-
-        # The CICE grid file goes in its own directory, and Topo.write_cice_grid
-        # doesn't create parent directories, so create it up front here.
-        if "CICE" in cvars["COMP_ICE_PHYS"].value:
-            os.makedirs(MOM6ForgeLauncher.get_custom_ice_grid_path(), exist_ok=True)
-
-        # Create a new notebook:
-        nb = nbf.v4.new_notebook()
-
-        nb["cells"] = [
-            nbf.v4.new_markdown_cell(
-                "# mom6_forge\n"
-                "This notebook is auto-generated by visualCaseGen. "
-                "Please review and execute the cells below to create the new MOM6 grid and bathymetry. "
-                "You can modify the cells as needed, unless otherwise noted, to customize the grid "
-                "and bathymetry."
-            ),
-            nbf.v4.new_markdown_cell("## 1. Import mom6_forge"),
-            nbf.v4.new_code_cell(
-                "%%capture\n"
-                "from mom6_forge.grid import Grid\n"
-                "from mom6_forge.topo import Topo\n"
-                "from mom6_forge.vgrid import VGrid"
-            ),
-            nbf.v4.new_markdown_cell("## 2. Create horizontal grid\n"),
-        ]
-
-        if ocn_grid_mode == "Create New":
-            nb["cells"].extend([
-                nbf.v4.new_code_cell(
-                f'# Do NOT modify this cell!\n'
-                f'grid = Grid(\n'
-                f'  nx         = {nx},          # Number of grid points in x direction\n'
-                f'  ny         = {ny},          # Number of grid points in y direction\n'
-                f'  lenx       = {lenx},        # grid length in x direction (degrees).\n'
-                f'  leny       = {leny},        # grid length in y direction (degrees).\n'
-                f'  cyclic_x   = {True if cyclic_x == "True" else False},\n'
-                f')'
-                )
-            ])
-        elif ocn_grid_mode == "Modify Existing":
-            raise NotImplementedError(
-                "Modify Existing ocean grid mode is not yet implemented"
-            )
-        else:
-            raise ValueError("Invalid ocean grid mode")
-
-        nb["cells"].append(nbf.v4.new_markdown_cell("## 3. Configure bathymetry\n"))
-
-        if ocn_grid_mode == "Create New":
-            nb["cells"].extend(
-                [
-                    nbf.v4.new_markdown_cell(
-                        "***mom6_forge*** provides several idealized bathymetry options and customization "
-                        "methods. Below, we show how to specify the simplest bathymetry configuration, a "
-                        "flat bottom. Customize it as you see fit. See mom6_forge documentation and "
-                        "example notebooks on how to create custom bathymetries. "
-                    ),
-                    nbf.v4.new_code_cell(
-                        "# Instantiate the bathymetry object\n"
-                        "topo = Topo(grid, min_depth = 10.0)"
-                    ),
-                    nbf.v4.new_code_cell(
-                        "# Set the bathymetry to be a flat bottom with a uniform depth of 2000m\n"
-                        "topo.set_flat(D=2000.0)"
-                    ),
-                ]
-            )
-        elif ocn_grid_mode == "Modify Existing":
-            raise NotImplementedError(
-                "Modify Existing ocean grid mode is not yet implemented"
-            )
-        else:
-            raise ValueError("Invalid ocean grid mode")
-
-        nb["cells"].extend(
-            [
-                nbf.v4.new_code_cell("topo.depth.plot()"),
-                nbf.v4.new_code_cell(
-                    "# Manually modify the bathymetry\n"
-                    "%matplotlib ipympl\n"
-                    "from mom6_forge.topo_editor import TopoEditor\n"
-                    "TopoEditor(topo)"
-                ),
-            ]
-        )
-
-        vgrid_cmd = (
-            "# Create a vertical grid\n"
-            "vgrid = VGrid.hyperbolic(\n"
-            "  nk    = 20,             # number of layers \n"
-            "  depth = topo.max_depth, # Do NOT modify this argument \n"
-            "  ratio = 10.0, # ratio of top to bottom layer thicknesses (=1.0 for uniform layers)\n"
-            ")\n"
-            "print('layer thicknesses:', vgrid.dz)"
-        )
-
-        nb["cells"].extend(
-            [
-                nbf.v4.new_markdown_cell("## 4. Create vertical grid"),
-                nbf.v4.new_code_cell(vgrid_cmd),
-            ]
-        )
-
-        save_files_cmd = (
-            "# Do NOT modify this cell!\n\n"
-            "# MOM6 supergrid file.\n"
-            f'grid.write_supergrid(f"{MOM6ForgeLauncher.supergrid_file_path()}")\n\n'
-            "# Save MOM6 topography file:\n"
-            f'topo.write_topo(f"{MOM6ForgeLauncher.topo_file_path()}")\n\n'
-            "# Save MOM6 vertical grid file:\n"
-            f'vgrid.write(f"{MOM6ForgeLauncher.vgrid_file_path()}")\n\n'
-        )
-
-        if "CICE" in cvars["COMP_ICE_PHYS"].value:
-            save_files_cmd += (
-                "# CICE grid file:\n"
-                f'topo.write_cice_grid(f"{MOM6ForgeLauncher.cice_grid_file_path()}")\n\n'
-            )
-
-        save_files_cmd += (
-            "# Save ESMF mesh file:\n"
-            f'topo.write_esmf_mesh(f"{MOM6ForgeLauncher.esmf_mesh_file_path()}")'
-        )
-
-        nb["cells"].extend(
-            [
-                nbf.v4.new_markdown_cell("## 5. Save the grid, bathymetry, and mesh files"),
-                nbf.v4.new_code_cell(save_files_cmd),
-            ]
-        )
-
-        nb["cells"].append(
-            nbf.v4.new_markdown_cell(
-                "If all cells have been executed successfully, you can return to visualCaseGen and "
-                "click the 'Confirm completion' button to proceed to the next stage."
-            )
-        )
-
-        return nb
-
-    def _write_notebook(nb, nb_filepath):
-        """Write the new mom6_forge notebook to the specified file path. If the directory doesn't
-        exist, it is created. The notebook is then written to the file path."""
-        os.makedirs(nb_filepath.parent, exist_ok=True)
-
-        with open(nb_filepath, "w") as f:
-            nbf.write(nb, f)
-
-        logger.info(f"Generated a new mom6_forge notebook at {nb_filepath}")
-
-        return nb_filepath
 
     def _open_notebook_in_browser(nb_filepath):
         """Open the new mom6_forge notebook in the browser. This function is called after the notebook
@@ -404,39 +195,3 @@ class MOM6ForgeLauncher(VBox):
             window.open(new_url)
         """
         display(Javascript(js))
-    
-    @staticmethod
-    def nc_file_suffix():
-        custom_ocn_grid_name = cvars["CUSTOM_OCN_GRID_NAME"].value
-        attempt_id = cvars['MB_ATTEMPT_ID'].value
-        return f"{custom_ocn_grid_name}_{attempt_id}.nc"
-
-    @staticmethod
-    def supergrid_file_path():
-        custom_ocn_grid_path = MOM6ForgeLauncher.get_custom_ocn_grid_path()
-        return custom_ocn_grid_path / f"ocean_hgrid_{MOM6ForgeLauncher.nc_file_suffix()}"
-    
-    @staticmethod
-    def topo_file_path():
-        custom_ocn_grid_path = MOM6ForgeLauncher.get_custom_ocn_grid_path()
-        return custom_ocn_grid_path / f"ocean_topog_{MOM6ForgeLauncher.nc_file_suffix()}"
-
-    @staticmethod
-    def vgrid_file_path():
-        custom_ocn_grid_path = MOM6ForgeLauncher.get_custom_ocn_grid_path()
-        return custom_ocn_grid_path / f"ocean_vgrid_{MOM6ForgeLauncher.nc_file_suffix()}"
-    
-    @staticmethod
-    def scrip_grid_file_path():
-        custom_ocn_grid_path = MOM6ForgeLauncher.get_custom_ocn_grid_path()
-        return custom_ocn_grid_path / f"scrip_{MOM6ForgeLauncher.nc_file_suffix()}"
-
-    @staticmethod
-    def esmf_mesh_file_path():
-        custom_ocn_grid_path = MOM6ForgeLauncher.get_custom_ocn_grid_path()
-        return custom_ocn_grid_path / f"ESMF_mesh_{MOM6ForgeLauncher.nc_file_suffix()}"
-    
-    @staticmethod
-    def cice_grid_file_path():
-        custom_ice_grid_path = MOM6ForgeLauncher.get_custom_ice_grid_path()
-        return custom_ice_grid_path / f"cice_grid_{MOM6ForgeLauncher.nc_file_suffix()}"

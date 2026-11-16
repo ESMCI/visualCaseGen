@@ -162,3 +162,6 @@ internal/sdb_*.json
 
 # TopoLibrary files
 mom6_bathy_notebooks/TopoLibrary/
+
+# The notebooks that the mom6_forge launcher writes, one per attempt
+mom6_forge_notebooks/*.ipynb

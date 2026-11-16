@@ -13,7 +13,7 @@ import pytest
 from z3 import Implies, Or
 
 from ProConPy.kernel.engine import Engine
-from ProConPy.kernel.session import INVALID, NOT_A_VALUE, NOT_WAITING, UNDECIDED
+from ProConPy.kernel.session import INVALID, NOT_A_VALUE, NOT_ACTIVE, NOT_WAITING, UNDECIDED
 from ProConPy.kernel.spec import (Constraint, ExternalVar, Has, NumericVar, OneOfVar, SomeOfVar,
                                   Spec, SpecError, Stage, When)
 from ProConPy.kernel.views import Display, Option, Refused, StageDisplay, describe
@@ -188,9 +188,10 @@ def test_buttons_of_a_stage():
 
 
 def test_reopening_a_stage_to_change_a_value():
-    """A closed stage shows its values and validities but cannot be set. Reopened, it keeps
-    its values and shows the same validities, the later stages lose their values, and a valid
-    change closes it again. With require-confirm, it waits for a confirmation."""
+    """A closed stage shows its values and validities but cannot be set; check can still
+    answer as it would once the stage is reopened. Reopened, it keeps its values and shows the
+    same validities and answers, the later stages lose their values, and a valid change closes
+    it again. With require-confirm, it waits for a confirmation."""
     mode, physics = OneOfVar("mode", ("simple", "detailed")), OneOfVar("physics", ("a", "b"))
     steps = NumericVar("steps", "int", 1, 10)
     constraints = [Constraint("b is detailed", Implies(physics == "b", mode == "detailed"), "")]
@@ -205,7 +206,17 @@ def test_reopening_a_stage_to_change_a_value():
         assert not shown.editable and "Reopen it first" in views["mode"].change("detailed").message
         with pytest.raises(Refused):
             views["mode"].value = "detailed"
+        changes = (("mode", "detailed"), ("physics", "b"), ("physics", "a"), ("mode", None))
+        assert views["mode"].check("detailed").reason == NOT_ACTIVE
+
+        def answers():
+            return [(bool(r), r.reason) for r in (views[n].check(v, reopened=True)
+                                                   for n, v in changes)]
+
+        before = answers()
+        assert [ok for ok, _ in before] == [True, False, True, True]
         assert model.reopen() and session.choices == {"mode": "simple", "physics": "a"}
+        assert answers() == before
         assert views["physics"].display() == dataclasses.replace(shown, status="active",
                                                                   editable=True)
         assert session.active == "Model" and model.buttons == ("revert", "confirm")

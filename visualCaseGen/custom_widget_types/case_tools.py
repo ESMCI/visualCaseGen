@@ -1,13 +1,11 @@
 from pathlib import Path
-import subprocess
 import shlex
 import os
 
 from ProConPy.config_var import cvars
+from visualCaseGen.case_plan import (
+    run_xmlchange_command, user_nl_filenames, user_nl_lines, write_user_nl, xmlchange_command)
 from visualCaseGen.custom_widget_types.dummy_output import DummyOutput
-
-COMMENT = "\033[01;96m"  # bold, cyan
-RESET = "\033[0m"
 
 
 def is_ccs_config_writeable(cime):
@@ -19,35 +17,6 @@ def is_ccs_config_writeable(cime):
     modelgrid_aliases_xml = ccs_config_root / "modelgrid_aliases_nuopc.xml"
     return os.access(modelgrid_aliases_xml, os.W_OK)
 
-def run_case_setup(do_exec, is_non_local=False, out=None):
-    """Run the case.setup script to set up the case instance.
-
-    Parameters
-    ----------
-    do_exec : bool
-        If True, execute the commands. If False, only print them.
-    is_non_local : bool, optional
-        If True, the case has been created on a machine different from the one
-        that runs visualCaseGen.
-    """
-
-    caseroot = cvars["CASEROOT"].value
-
-    # Run ./case.setup
-    cmd = "./case.setup"
-    if is_non_local:
-        cmd += " --non-local"
-
-    out = DummyOutput() if out is None else out
-    with out:
-        print(
-            f"{COMMENT}Running the case.setup script with the following command:{RESET}\n"
-        )
-        print(f"{cmd}\n")
-    if do_exec:
-        runout = subprocess.run(cmd, shell=True, capture_output=True, cwd=caseroot)
-        if runout.returncode != 0:
-            raise RuntimeError(f"Error running {cmd}.")
 
 def append_user_nl(
     model,
@@ -92,33 +61,14 @@ def append_user_nl(
     caseroot = cvars["CASEROOT"].value if caseroot is None else caseroot
     ninst = cvars["NINST"].value if ninst is None else ninst
 
-    def _do_append_user_nl(user_nl_filename):
+    for user_nl_filename in user_nl_filenames(model, ninst):
         # Print the changes to the user_nl file:
         with out:
-            if log_title:
-                print(f"{COMMENT}Adding parameter changes to {user_nl_filename}:{RESET}\n")
-            if comment:
-                print(f"  ! {comment}")
-            for var, val in var_val_pairs:
-                print(f"  {var} = {val}")
-            print("")
+            for line in user_nl_lines(user_nl_filename, var_val_pairs, comment, log_title):
+                print(line)
+        if do_exec:
+            write_user_nl(Path(caseroot) / user_nl_filename, var_val_pairs, comment)
 
-        if not do_exec:
-            return
-
-        # Apply the changes to the user_nl file:
-        with open(Path(caseroot) / user_nl_filename, "a") as f:
-            if comment:
-                f.write(f"\n! {comment}\n")
-            for var, val in var_val_pairs:
-                f.write(f"{var} = {val}\n")
-
-    ninst = 1 if ninst is None else ninst
-    if ninst==1:
-        _do_append_user_nl(f"user_nl_{model}")
-    else:
-        for i in range(1, ninst+1):
-            _do_append_user_nl(f"user_nl_{model}_{str(i).zfill(4)}")
 
 def xmlchange(var, val, do_exec=True, is_non_local=False, out=None, *, caseroot=None):
     """Apply custom xml changes to the case.
@@ -143,9 +93,7 @@ def xmlchange(var, val, do_exec=True, is_non_local=False, out=None, *, caseroot=
 
     caseroot = cvars["CASEROOT"].value if caseroot is None else caseroot
 
-    cmd = ["./xmlchange", f"{var}={val}"]
-    if is_non_local is True:
-        cmd.append("--non-local")
+    cmd = xmlchange_command(var, val, is_non_local)
 
     out = DummyOutput() if out is None else out
     with out:
@@ -154,13 +102,4 @@ def xmlchange(var, val, do_exec=True, is_non_local=False, out=None, *, caseroot=
     if not do_exec:
         return
 
-    # Without a shell, a missing ./xmlchange raises OSError rather than
-    # returning a nonzero code; report both the same way.
-    try:
-        runout = subprocess.run(cmd, capture_output=True, text=True, cwd=caseroot)
-    except OSError as e:
-        raise RuntimeError(f"Error running {shlex.join(cmd)} in {caseroot}: {e}") from e
-    if runout.returncode != 0:
-        raise RuntimeError(
-            f"Error running {shlex.join(cmd)} in {caseroot}:\n{runout.stderr}"
-        )
+    run_xmlchange_command(cmd, caseroot)

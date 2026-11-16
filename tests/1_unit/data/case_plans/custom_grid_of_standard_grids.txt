@@ -1,0 +1,22 @@
+[01;96mCreating case...[0m
+
+• Updating ccs_config/modelgrid_aliases_nuopc.xml file to include the new resolution "mygrid" consisting of the following component grids.
+ atm grid: "0.9x1.25" 
+ lnd grid: "0.9x1.25" 
+ ocn grid: "0.9x1.25".
+ rof grid: "r05".
+ glc grid: "gris20".
+
+[01;96mRunning the create_newcase tool with the following command:[0m
+
+<tmp>/cime/scripts/create_newcase --compset I1850Clm50SpG --res mygrid --case <tmp>/case --machine derecho --run-unsupported --handle-preexisting-dirs a 
+
+[01;96mNavigating to the case directory:[0m
+
+cd <tmp>/case
+
+[01;96mRunning the case.setup script with the following command:[0m
+
+./case.setup
+
+<model_grid alias="mygrid"><grid name="atm">0.9x1.25</grid><grid name="lnd">0.9x1.25</grid><grid name="ocnice">0.9x1.25</grid><grid name="rof">r05</grid><grid name="glc">gris20</grid></model_grid>
