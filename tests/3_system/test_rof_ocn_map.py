@@ -14,11 +14,6 @@ from visualCaseGen.initialize_stages import initialize_stages
 from visualCaseGen.specs.options import set_options
 from visualCaseGen.specs.relational_constraints import get_relational_constraints
 
-# do not show logger output
-import logging
-
-logger = logging.getLogger()
-logger.setLevel(logging.CRITICAL)
 
 base_temp_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "temp"))
 

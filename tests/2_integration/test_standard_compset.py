@@ -15,11 +15,6 @@ from visualCaseGen.specs.options import set_options
 from visualCaseGen.specs.relational_constraints import get_relational_constraints
 
 
-# do not show logger output
-import logging
-logger = logging.getLogger()
-logger.setLevel(logging.CRITICAL)
-
 def test_custom_compset_configuration():
     ConfigVar.reboot()
     Stage.reboot()

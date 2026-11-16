@@ -15,11 +15,6 @@ from visualCaseGen.specs.options import set_options
 from visualCaseGen.specs.relational_constraints import get_relational_constraints
 
 
-# do not show logger output
-import logging
-logger = logging.getLogger()
-logger.setLevel(logging.CRITICAL)
-
 def test_custom_compset_configuration():
     """Select a standard (supported) compset: F2000climo, then set the grid mode to custom, then revert and
     set the grid mode to standard. This test is to ensure that the csp_solver does not fail when a ConfigVar,

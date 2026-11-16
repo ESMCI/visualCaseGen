@@ -3,7 +3,6 @@
 "Old:" describes the behaviour on 7c3bb5c, where every case fails except the two controls
 (Specialized with stub components; r05mz with mosart)."""
 
-import logging
 
 import pytest
 from z3 import BoolVal
@@ -18,8 +17,6 @@ from visualCaseGen.initialize_widgets import initialize_widgets
 from visualCaseGen.initialize_stages import initialize_stages
 from visualCaseGen.specs.options import set_options
 from visualCaseGen.specs.relational_constraints import get_relational_constraints
-
-logging.getLogger().setLevel(logging.CRITICAL)
 
 
 @pytest.fixture(scope="module")

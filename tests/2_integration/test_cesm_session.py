@@ -10,7 +10,6 @@ The random interactions and the comparisons with CIME use a sample, and in the s
 """
 
 import itertools
-import logging
 import os
 import random
 import time
@@ -32,9 +31,6 @@ from visualCaseGen.specs.variables import NEW, NONE
 from test_catalog_compile import (STANDARD, custom_grid_cases, custom_grids_in_cime,
                                   used_entries)
 
-# do not show logger output
-logger = logging.getLogger()
-logger.setLevel(logging.CRITICAL)
 
 #: The numbers that the interactions try for the numeric variables of the stages.
 NUMBERS = MappingProxyType({

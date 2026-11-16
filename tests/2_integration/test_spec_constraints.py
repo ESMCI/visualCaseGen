@@ -1,6 +1,5 @@
 """Tests that the relational constraints are accepted as constraints of a kernel spec."""
 
-import logging
 
 import pytest
 import z3
@@ -23,10 +22,6 @@ from visualCaseGen.initialize_stages import initialize_stages
 from visualCaseGen.initialize_widgets import initialize_widgets
 from visualCaseGen.specs.options import set_options
 from visualCaseGen.specs.relational_constraints import get_relational_constraints
-
-# do not show logger output
-logger = logging.getLogger()
-logger.setLevel(logging.CRITICAL)
 
 
 @pytest.fixture(scope="module")

@@ -21,12 +21,6 @@ from visualCaseGen.custom_widget_types.case_creator_widget import CaseCreatorWid
 from tests.utils import safe_create_case
 
 
-# do not show logger output
-import logging
-
-logger = logging.getLogger()
-logger.setLevel(logging.CRITICAL)
-
 base_temp_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "temp"))
 
 
