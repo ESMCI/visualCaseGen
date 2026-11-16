@@ -10,7 +10,8 @@ from z3 import And, Implies, Not, Or
 
 import ProConPy.kernel.spec as spec_module
 from ProConPy.kernel.spec import (
-    Assertion, BoolVar, Choice, Constraint, ExternalVar, Has, In, NumericVar, OneOfVar, SomeOfVar,
+    Assertion, BoolVar, Choice, Constraint, ExternalVar, Has, HasAny, HasAtMostOne, In, NumericVar,
+    OneOfVar, SomeOfVar,
     Spec, SpecError, Stage, Table, When, formula_variables, path_condition, stages,
     variables_before,
 )
@@ -138,6 +139,33 @@ def test_has_is_set_membership(value, holds):
     s = SET("s")
     formula = z3.substitute(Has(s, "LT"), (s, set_of(*value)))
     assert z3.is_true(z3.simplify(formula)) == holds
+
+
+@pytest.mark.parametrize("value, any_of_ab, at_most_one_of_abc", [
+    ((), False, True), (("a",), True, True), (("b", "x"), True, True), (("x",), False, True),
+    (("a", "b"), True, False), (("a", "c", "x"), True, False),
+])
+def test_has_any_and_has_at_most_one(value, any_of_ab, at_most_one_of_abc):
+    """HasAny holds when the set holds one of the values or more, and HasAtMostOne when it
+    holds at most one of them."""
+    s = SET("s")
+
+    def holds(formula):
+        return z3.is_true(z3.simplify(z3.substitute(formula, (s, set_of(*value)))))
+
+    assert holds(HasAny(s, ["a", "b"])) == any_of_ab
+    assert holds(HasAtMostOne(s, ["a", "b", "c"])) == at_most_one_of_abc
+
+
+def test_has_any_and_has_at_most_one_of_few_values():
+    """HasAny of no values is false, as In of no values is, and HasAtMostOne of fewer than two
+    values is true; each is the formula that its description names."""
+    s = SET("s")
+    assert HasAny(s, []).eq(z3.BoolVal(False))
+    assert HasAny(s, ["a"]).eq(Or(Has(s, "a")))
+    assert HasAtMostOne(s, []).eq(z3.BoolVal(True)) and HasAtMostOne(s, ["a"]).eq(z3.BoolVal(True))
+    assert HasAtMostOne(s, ["a", "b"]).eq(And(Not(And(Has(s, "a"), Has(s, "b")))))
+    assert formula_variables(HasAny(s, ["a", "b"])) == {"s"}
 
 
 def test_in():
@@ -275,6 +303,13 @@ DECLARATION_ERRORS = [
     case(lambda: Has("", "a"), TypeError, "z3 expression", "Has on an empty name"),
     case(lambda: Has(z3.Int("n"), "a"), TypeError, "Has needs a set", "Has on an integer"),
     case(lambda: Has(S("s"), "a"), TypeError, "Has needs a set", "Has on a string"),
+    case(lambda: HasAny(SET("s"), "ab"), TypeError, "not a string", "HasAny values as a string"),
+    case(lambda: HasAny(SET("s"), ["a", 1]), TypeError, "1 is not a string", "HasAny mixed"),
+    case(lambda: HasAny(S("s"), ["a"]), TypeError, "HasAny needs a set", "HasAny on a string"),
+    case(lambda: HasAtMostOne(SET("s"), [1]), TypeError, "1 is not a string",
+         "HasAtMostOne checks a value it does not pair"),
+    case(lambda: HasAtMostOne("s", ["a", "b"]), TypeError, "z3 expression",
+         "HasAtMostOne on a name"),
     case(lambda: In(S("x"), "ab"), TypeError, "not a string", "In values as a string"),
     case(lambda: In(S("x"), ["a", 1]), TypeError, "1 is not a string", "In mixed values"),
     case(lambda: In(z3.Int("n"), [1, 1.5]), TypeError, "not an integer", "In real for int"),

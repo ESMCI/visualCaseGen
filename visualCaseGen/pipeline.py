@@ -297,6 +297,21 @@ DESCRIPTIONS = MappingProxyType({
         "the corresponding terminal commands."),
 })
 
+#: The heading of each branch of a Choice, by the branch's first stage. The frontends show the
+#: stages of a branch as a group under its heading.
+HEADINGS = MappingProxyType({
+    "SupportLevel": "Standard compset",
+    "TimePeriod": "Custom compset",
+    "StandardGrid": "Standard grid",
+    "CustomGridPath": "Custom grid",
+    "OceanGrid": "Standard ocean grid",
+    "NewOceanGrid": "New ocean grid",
+    "SimpleIC": "Simple initial conditions",
+    "FileIC": "Initial conditions from a file",
+    "WaveGrid": "Standard wave grid",
+    "WaveInputFiles": "Wave grid from the custom ocean grid",
+})
+
 #: The title and description of the land grid stage when the land grid is modified.
 BASE_LAND_GRID = (
     "Base Land Grid",

@@ -25,9 +25,13 @@ Before solving, the engine translates formulas over OneOfVars and SomeOfVars int
 encoding, and keeps as written only what it cannot translate. Any z3 operation may combine the
 variables: comparisons, arithmetic, string functions such as PrefixOf, And, Or, Not, Implies
 and so on, e.g., z3.Implies(physics == "complex", timestep < 0.1) for a OneOfVar physics and a
-NumericVar timestep. Two helpers build formulas:
+NumericVar timestep. Four helpers build formulas:
  - Has(s, value), which holds when the value is in the subset that SomeOfVar s takes. It is
    z3's set membership IsMember(value, s).
+ - HasAny(s, values), which holds when the subset holds one of the values or more. It is short
+   for the Or of the Has tests.
+ - HasAtMostOne(s, values), which holds when the subset holds at most one of the values. It is
+   short for the And of Not(And(Has(s, a), Has(s, b))) over the pairs of values.
  - In(x, values), which holds when variable x takes one of the values. It is short for the
    Or of the equalities.
 
@@ -109,6 +113,7 @@ session.
 from __future__ import annotations
 
 import csv
+import itertools
 import math
 import re
 from dataclasses import FrozenInstanceError, dataclass, field
@@ -521,17 +526,8 @@ def Has(variable, value):
     value : str, int or float
         One of the values of the SomeOfVar.
     """
-    _check_expression(variable, "Has")
-    sort = variable.sort()
-    is_set = isinstance(sort, z3.ArraySortRef) and sort.range() == z3.BoolSort()
-    value_type = _type_of(sort.domain()) if is_set else None
-    if value_type is None:
-        raise TypeError(f"Has needs a set of strings, integers or reals, such as a SomeOfVar, "
-                        f"not {variable}.")
-    problem = _type_problem(value_type, value)
-    if problem:
-        raise TypeError(f"Has({variable}, ...) has an invalid value: {problem}.")
-    return z3.IsMember(_LITERALS[value_type](value), variable)
+    _set_values(variable, (value,), "Has")
+    return z3.IsMember(_LITERALS[_type_of(variable.sort().domain())](value), variable)
 
 
 def In(variable, values):
@@ -560,6 +556,69 @@ def In(variable, values):
     if not values:
         return z3.BoolVal(False)
     return z3.Or([variable == value for value in values])
+
+
+def HasAny(variable, values):
+    """Return the formula that holds when the subset that a SomeOfVar takes holds one of the
+    values or more, e.g., HasAny(s, ["a", "b"]) holds for {b, c}.
+
+    The formula is the Or of the Has tests, and false for an empty list.
+
+    Parameters
+    ----------
+    variable : z3 set expression
+        The SomeOfVar, which is its own z3 constant.
+    values : sequence of str, int or float
+        Values of the SomeOfVar.
+    """
+    values = _set_values(variable, values, "HasAny")
+    if not values:
+        return z3.BoolVal(False)
+    return z3.Or([Has(variable, value) for value in values])
+
+
+def HasAtMostOne(variable, values):
+    """Return the formula that holds when the subset that a SomeOfVar takes holds at most one
+    of the values, e.g., HasAtMostOne(s, ["a", "b"]) is false for {a, b, c}.
+
+    The formula is the And of Not(And(Has(s, a), Has(s, b))) over the pairs of values, and true
+    for fewer than two values. The pairs make it quadratic in the number of values, which a
+    solver handles better than a count of the values (z3's AtMost) for the short lists of a
+    spec.
+
+    Parameters
+    ----------
+    variable : z3 set expression
+        The SomeOfVar, which is its own z3 constant.
+    values : sequence of str, int or float
+        Values of the SomeOfVar.
+    """
+    values = _set_values(variable, values, "HasAtMostOne")
+    if len(values) < 2:
+        return z3.BoolVal(True)
+    return z3.And([z3.Not(z3.And(Has(variable, a), Has(variable, b)))
+                   for a, b in itertools.combinations(values, 2)])
+
+
+def _set_values(variable, values, where):
+    """Return the values of a helper on a SomeOfVar as a tuple, after checking the variable
+    and each value as Has does, so that a wrong value is found even when the helper's formula
+    does not use it."""
+    _check_expression(variable, where)
+    if isinstance(values, str):
+        raise TypeError(f"{where}({variable}, ...) needs a list of values, not a string.")
+    values = tuple(values)
+    sort = variable.sort()
+    is_set = isinstance(sort, z3.ArraySortRef) and sort.range() == z3.BoolSort()
+    value_type = _type_of(sort.domain()) if is_set else None
+    if value_type is None:
+        raise TypeError(f"{where} needs a set of strings, integers or reals, such as a "
+                        f"SomeOfVar, not {variable}.")
+    for value in values:
+        problem = _type_problem(value_type, value)
+        if problem:
+            raise TypeError(f"{where}({variable}, ...) has an invalid value: {problem}.")
+    return values
 
 
 def _has_parts(expr):

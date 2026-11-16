@@ -4,9 +4,6 @@ options, grids and parameters can run together.
 Each constraint has an error message, which is also its name. The comments name the CESM
 sources of the rules.
 
-A multi-select variable, e.g., COMP_ATM_OPTION, is compared through its text (see joined), i.e.,
-its options joined by "%": the text == "LT%CSO" holds when the options are exactly LT and CSO.
-The spec turns such a comparison into tests on the set of options.
 
 The rules on the runoff grid of a custom grid apply only with GRID_MODE = Custom. With a standard
 resolution, CIME resolves the runoff grid.
@@ -28,8 +25,8 @@ import re
 import z3
 from z3 import And, Implies, Not, Or
 
-from ProConPy.kernel.spec import Constraint, In, OneOfVar, SomeOfVar
-from visualCaseGen.specs.variables import NEW
+from ProConPy.kernel.spec import Constraint, Has, HasAny, HasAtMostOne, In, OneOfVar, SomeOfVar
+from visualCaseGen.specs.variables import NEW, NONE
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +45,7 @@ WX_REJECTED_CHEM = ("CSO", "CT1S1", "CT1S2", "CT4S2", "CT1MA", "CT4MA")
 #: The ocean grids that MOM6 has parameter templates for
 #: (components/mom/param_templates/MOM_input.yaml).
 MOM6_GRIDS = ("tx2_3v2", "tx2_3v3", "tx2_0v1", "tx0.25v1")
+
 
 def options(catalog, model, keep):
     """Return the options of a model's physics that keep holds for, each once.
@@ -84,16 +82,11 @@ def grids(catalog, name, keep):
     return tuple(grid for grid in catalog.domains.get(name, {}) if keep(grid))
 
 
-def both_orders(firsts, seconds):
-    """Return the texts of the pairs of options, one from each sequence, in both orders."""
-    return (tuple(f"{a}%{b}" for a in firsts for b in seconds)
-            + tuple(f"{b}%{a}" for a in firsts for b in seconds))
-
-
 def joined(variable):
     """Return the text of a multi-select variable, i.e., its options joined by its separator,
     e.g., "LT%CSO", as a z3 string. A comparison of the text with a literal holds when the
-    options are exactly those of the literal; the spec turns it into tests on the set.
+    options are exactly those of the literal, e.g., "(none)"; the spec turns it into tests on
+    the set.
 
     Parameters
     ----------
@@ -105,9 +98,24 @@ def joined(variable):
     return z3.String(variable.name)
 
 
+def has_an_option(variable):
+    """Return the formula that holds when the options of a multi-select variable are not just
+    "(none)", e.g., has_an_option(COMP_OCN_OPTION) holds for DOM.
+
+    The formula compares the text of the options with "(none)" (see joined). Since "(none)"
+    comes with no other option, it holds when the variable takes an option.
+
+    Parameters
+    ----------
+    variable : SomeOfVar
+        The variable, which has a separator.
+    """
+    return joined(variable) != NONE
+
+
 def known(formula, variables, dropped):
     """Return a formula in which each comparison of a variable with a value that the variable
-    does not have is replaced by its truth value: false for an equality, true for a
+    does not have is replaced by its truth value: false for an equality or a Has, true for a
     disequality. The comparisons replaced are added to dropped.
 
     A text of a multi-select variable has a value when each of its options is one.
@@ -132,6 +140,15 @@ def known(formula, variables, dropped):
         if term.get_id() in seen:
             return
         seen.add(term.get_id())
+        if z3.is_select(term) and term.num_args() == 2 and z3.is_const(term.arg(0)) \
+                and z3.is_string_value(term.arg(1)):
+            # Has(variable, value)
+            variable = variables.get(term.arg(0).decl().name())
+            value = term.arg(1).as_string()
+            if isinstance(variable, SomeOfVar) and value not in variable.values:
+                replacements.append((term, z3.BoolVal(False)))
+                dropped.add(f"{variable.name} has {value!r}")
+            return
         is_equality = z3.is_eq(term)
         if is_equality or (z3.is_distinct(term) and term.num_args() == 2):
             for constant, literal in ((term.arg(0), term.arg(1)), (term.arg(1), term.arg(0))):
@@ -167,12 +184,12 @@ def constraints(variables, catalog):
         CIME's catalogs.
     """
     # The sets of values, from the catalog. z3's string functions (Contains, PrefixOf) would
-    # make the solver very slow, so the rules use In() over these sets.
+    # make the solver very slow, so the rules use In() and HasAny() over these sets.
     aqp_modes = options(catalog, "docn", lambda o: re.search("AQ(UA)?P", o))
     jra_modes = options(catalog, "datm", lambda o: o.startswith("JRA"))
     drof_jra_modes = options(catalog, "drof", lambda o: o.startswith("JRA"))
     drof_iaf_modes = options(catalog, "drof", lambda o: o.startswith("IAF"))
-    scam_modes = options(catalog, "cam", lambda o: o.startswith("SCAM")) + ("SCAM%CT1S1",)
+    scam_modes = options(catalog, "cam", lambda o: o.startswith("SCAM"))
     simple_cam = tuple(catalog.options.get("Specialized", []))
     crop_modes = options(catalog, "clm", lambda o: "CROP" in o)
     ais_modes = options(catalog, "cism", lambda o: o.startswith("AIS-"))
@@ -181,24 +198,22 @@ def constraints(variables, catalog):
     mpas_grids = grids(catalog, "atm", lambda g: g.startswith("mpasa"))
     gaussian_grids = grids(catalog, "atm", lambda g: re.fullmatch(r"TL?\d+", g))
     mz_rof_grids = grids(catalog, "rof", lambda g: "mz" in g)
-    # Greenland-only CISM: the options with no ice sheet in their name, and the Greenland grids
-    greenland_only = options(catalog, "cism",
-                             lambda o: not (o.startswith("AIS-") or o.startswith("GRIS-")))
+    # The CISM options that name no ice sheet (EVOLVE, NOEVOLVE), which stand for Greenland
+    generic_cism = options(catalog, "cism",
+                           lambda o: not (o.startswith("AIS-") or o.startswith("GRIS-")))
+    greenland_modes = gris_modes + generic_cism
     greenland_grids = grids(catalog, "glc", lambda g: g.startswith("gris"))
     fates_modes = options(catalog, "clm", lambda o: o.startswith("FATES"))
     noanthro_modes = options(catalog, "clm", lambda o: "NOANTHRO" in o)
-    # A CAM7 model top alone or with any other CAM7 option
-    cam7_tops = CAM7_TOP + both_orders(
-        CAM7_TOP, tuple(o for o in catalog.options.get("CAM70", []) if o not in CAM7_TOP))
 
     # --- References to the variables by name, for convenience ---
     v = variables
     atm, lnd, ice, ocn = v["COMP_ATM"], v["COMP_LND"], v["COMP_ICE"], v["COMP_OCN"]
     rof, glc, wav = v["COMP_ROF"], v["COMP_GLC"], v["COMP_WAV"]
-    atm_option, lnd_option = joined(v["COMP_ATM_OPTION"]), joined(v["COMP_LND_OPTION"])
-    ice_option, ocn_option = joined(v["COMP_ICE_OPTION"]), joined(v["COMP_OCN_OPTION"])
-    rof_option, glc_option = joined(v["COMP_ROF_OPTION"]), joined(v["COMP_GLC_OPTION"])
-    wav_option = joined(v["COMP_WAV_OPTION"])
+    atm_options, lnd_options = v["COMP_ATM_OPTION"], v["COMP_LND_OPTION"]
+    ice_options, ocn_options = v["COMP_ICE_OPTION"], v["COMP_OCN_OPTION"]
+    rof_options, glc_options = v["COMP_ROF_OPTION"], v["COMP_GLC_OPTION"]
+    wav_options = v["COMP_WAV_OPTION"]
     atm_phys, lnd_phys = v["COMP_ATM_PHYS"], v["COMP_LND_PHYS"]
     inittime, grid_mode = v["INITTIME"], v["GRID_MODE"]
     atm_grid, ocn_grid, ice_grid = v["ATM_GRID"], v["OCN_GRID"], v["ICE_GRID"]
@@ -213,6 +228,8 @@ def constraints(variables, catalog):
     custom_grid = grid_mode == "Custom"
     all_stub_but_atm = And(lnd == "slnd", ice == "sice", ocn == "socn", rof == "srof",
                            glc == "sglc", wav == "swav")
+    has_ais = HasAny(glc_options, ais_modes)
+    has_greenland = HasAny(glc_options, greenland_modes)
 
     # --- Constraints ---
     rules = [
@@ -250,29 +267,29 @@ def constraints(variables, catalog):
         (Implies(lnd == "dlnd", atm != "cam"),
          "CAM-DLND coupling is not supported."),
 
-        (Implies(ocn == "docn", ocn_option != "(none)"),
+        (Implies(ocn == "docn", has_an_option(ocn_options)),
          "Must pick a valid DOCN option."),
 
-        (Implies(ice == "dice", ice_option != "(none)"),
+        (Implies(ice == "dice", has_an_option(ice_options)),
          "Must pick a valid DICE option."),
 
-        (Implies(atm == "datm", atm_option != "(none)"),
+        (Implies(atm == "datm", has_an_option(atm_options)),
          "Must pick a valid DATM option."),
 
-        (Implies(rof == "drof", rof_option != "(none)"),
+        (Implies(rof == "drof", has_an_option(rof_options)),
          "Must pick a valid DROF option."),
 
-        (Implies(wav == "dwav", wav_option != "(none)"),
+        (Implies(wav == "dwav", has_an_option(wav_options)),
          "Must pick a valid DWAV option."),
 
-        (Implies(In(lnd, ["clm", "dlnd"]), lnd_option != "(none)"),
+        (Implies(In(lnd, ["clm", "dlnd"]), has_an_option(lnd_options)),
          "Must pick a valid LND option."),
 
-        (Implies(glc == "cism", glc_option != "(none)"),
+        (Implies(glc == "cism", has_an_option(glc_options)),
          "Must pick a valid GLC option."),
 
         (Implies(Not(all_stub_but_atm),
-                 Not(In(atm_option, simple_cam))),
+                 Not(HasAny(atm_options, simple_cam))),
          "Simple CAM physics options can only be picked if all other components are stub."),
 
         # MOM6 only has MOM_input parameter templates for these grids
@@ -280,7 +297,8 @@ def constraints(variables, catalog):
         (Implies(ocn == "mom", In(ocn_grid, MOM6_GRIDS + (NEW,))),
          "Not a valid MOM6 grid."),
 
-        (Implies(In(ocn_option, aqp_modes), In(ocn_grid, ["0.9x1.25", "1.9x2.5", "4x5"])),
+        (Implies(HasAny(ocn_options, aqp_modes),
+                 In(ocn_grid, ["0.9x1.25", "1.9x2.5", "4x5"])),
          "When in aquaplanet mode, the ocean grid must be set to f09, f19, or f45"),
 
         # CAM in CESM3 ships only FV, SE and MPAS horizontal grids
@@ -291,18 +309,18 @@ def constraints(variables, catalog):
          "CAM has no such dycore grid."),
 
         # cam/bld/configure: "SCAM mode only works with SE dycore."
-        (Implies(In(atm_option, scam_modes), In(atm_grid, se_grids)),
+        (Implies(HasAny(atm_options, scam_modes), In(atm_grid, se_grids)),
          "SCAM (single-column CAM) only works with the spectral element dycore, i.e., an ne* "
          "grid."),
 
-        (Implies(In(atm_option, jra_modes), atm_grid == "TL319"),
+        (Implies(HasAny(atm_options, jra_modes), atm_grid == "TL319"),
          "JRA forcing can only be used with TL319 ATM grid."),
 
-        (Implies(In(atm_option, ["IAF", "NYF"]), atm_grid == "T62"),
+        (Implies(HasAny(atm_options, ["IAF", "NYF"]), atm_grid == "T62"),
          "Core2 forcing can only be used with T62 grid."),
 
         # cam/cime_config/config_component.xml has no bare "CAM" physics.
-        (Implies(atm_phys == "Specialized", atm_option != "(none)"),
+        (Implies(atm_phys == "Specialized", has_an_option(atm_options)),
          "A specialized CAM physics package must be selected."),
 
         (Implies(atm_phys == "Specialized", all_stub_but_atm),
@@ -310,82 +328,84 @@ def constraints(variables, catalog):
          "stub."),
 
         # %PORT builds the offline radiation driver (-offline_drv rad).
-        (Implies(In(atm_option, ("PORT",) + both_orders(CAM7_TOP, ("PORT",))),
-                 all_stub_but_atm),
+        (Implies(Has(atm_options, "PORT"), all_stub_but_atm),
          "PORT (offline radiation driver) can only be run with all other components stub."),
 
         # cam/bld/namelist_files/namelist_defaults_cam.xml has initial conditions for the CAM7
         # model tops on SE and MPAS grids only.
-        (Implies(And(atm_phys == "CAM70", In(atm_option, cam7_tops)),
+        (Implies(And(atm_phys == "CAM70", HasAny(atm_options, CAM7_TOP)),
                  In(atm_grid, se_grids + mpas_grids)),
          "CAM7 LT/MT/WA/WX physics only have initial conditions for spectral element (ne*) "
          "and MPAS grids."),
 
         # cam/bld/configure: "-chem must be set 'waccm_ma*' with the waccmx option."
         (Implies(atm_phys == "CAM70",
-                 Not(In(atm_option, both_orders(("WX",), WX_REJECTED_CHEM)))),
+                 Not(And(Has(atm_options, "WX"), HasAny(atm_options, WX_REJECTED_CHEM)))),
          "WACCM-X (WX) requires a waccm_ma chemistry package (e.g., CT0MA); CAM's configure "
          "rejects the other chemistry options."),
 
         # MERRA2 meteorology covers 1975-2017 (cam/cime_config/config_component.xml,
         # use_cases/sd_cam6.xml).
-        (Implies(In(atm_option, ["SDYN", "NUDG"]), inittime == "HIST"),
+        (Implies(HasAny(atm_options, ["SDYN", "NUDG"]), inittime == "HIST"),
          "Specified dynamics (SDYN) and nudged (NUDG) CAM configurations require the HIST "
          "initialization period."),
 
         # cam/cime_config/config_compsets.xml: all SCAM compsets are
         # CLM%SP + CICE%PRES + DOCN%DOM + SROF_SGLC_SWAV.
-        (Implies(In(atm_option, scam_modes),
+        (Implies(HasAny(atm_options, scam_modes),
                  And(rof == "srof", glc == "sglc", wav == "swav")),
          "SCAM runs a single column: runoff, land ice, and wave components must be stub."),
 
         # cam/cime_config/config_component.xml, "-aquaplanet".
-        (Implies(In(ocn_option, aqp_modes), And(lnd == "slnd", ice == "sice", rof == "srof")),
+        (Implies(HasAny(ocn_options, aqp_modes),
+                 And(lnd == "slnd", ice == "sice", rof == "srof")),
          "Aquaplanet data ocean modes require stub land, sea ice, and runoff components."),
 
         # cice/cime_config/buildnml, cdeps/docn/cime_config/config_component.xml.
-        (Implies(ice_option == "PRES", ocn == "docn"),
+        (Implies(Has(ice_options, "PRES"), ocn == "docn"),
          "Prescribed CICE (%PRES) reads the SST/ice-fraction dataset provided by the data ocean "
          "(DOCN) and cannot be used with other ocean components."),
 
-        (Implies(And(atm == "cam", ocn_option == "DOM", ice == "cice"), ice_option == "PRES"),
+        (Implies(And(atm == "cam", Has(ocn_options, "DOM"), ice == "cice"),
+                 Has(ice_options, "PRES")),
          "With CAM and a prescribed-SST data ocean (DOCN%DOM), CICE must run in prescribed mode "
          "(%PRES)."),
 
         # cdeps/docn/docn_datamode_som_mod.F90.
-        (Implies(ocn_option == "SOM", And(ice != "sice", ice_option != "PRES")),
+        (Implies(Has(ocn_options, "SOM"), And(ice != "sice", Not(Has(ice_options, "PRES")))),
          "The slab ocean model (DOCN%SOM) requires a prognostic (or data) sea ice model; "
          "prescribed ice is not supported."),
 
         # cdeps docn ocn_comp_nuopc.F90 aborts on the "interannual" datamode.
-        (ocn_option != "IAF",
+        (Not(Has(ocn_options, "IAF")),
          "DOCN%IAF (interannual) is not implemented in CDEPS docn."),
 
         # cdeps/datm/cime_config/config_component.xml has no DATM_MODE for it.
-        (atm_option != "MOSARTTEST",
+        (Not(Has(atm_options, "MOSARTTEST")),
          "DATM%MOSARTTEST is a test-only forcing with no DATM_MODE mapping."),
 
         # clm/cime_config/config_component.xml: LND_TUNING_MODE from the DATM forcing.
         (Implies(And(atm == "datm", lnd == "clm"),
-                 In(atm_option, DATM_LND_FORCINGS + ("CPLHIST",))),
+                 HasAny(atm_options, DATM_LND_FORCINGS + ("CPLHIST",))),
          "CLM can only be forced by a land-forcing DATM mode (QIA, CRUJRA2024(b), CRUv7, "
          "GSWP3v1, NLDAS2, 1PT, CPLHIST)."),
 
         # LND_TUNING_MODE has no clm4_5_CRUJRA2024 (clm/cime_config/config_component.xml).
         (Implies(And(lnd_phys == "CLM45", atm == "datm"),
-                 Not(In(atm_option, ["CRUJRA2024", "CRUJRA2024b"]))),
+                 Not(HasAny(atm_options, ["CRUJRA2024", "CRUJRA2024b"]))),
          "CLM4.5 has no tuning mode for CRUJRA2024 forcing; use GSWP3v1 or CRUv7."),
 
-        (Implies(In(atm_option, DATM_LND_FORCINGS), ocn == "socn"),
+        (Implies(HasAny(atm_options, DATM_LND_FORCINGS), ocn == "socn"),
          "Land-only DATM forcings (QIA, CRUJRA, CRUv7, GSWP3v1, NLDAS2, 1PT) cannot drive an "
          "ocean or sea ice model."),
 
         # OMIP protocols (CORE-II, JRA55-do) and all CESM C/G compsets.
         (Implies(And(atm == "datm", rof == "drof",
-                     Not(In(rof_option, ["NULL", "GLOFAS", "CPLHIST"]))),
-                 And(Implies(atm_option == "NYF", rof_option == "NYF"),
-                     Implies(atm_option == "IAF", In(rof_option, drof_iaf_modes)),
-                     Implies(In(atm_option, jra_modes), In(rof_option, drof_jra_modes)))),
+                     Not(HasAny(rof_options, ["NULL", "GLOFAS", "CPLHIST"]))),
+                 And(Implies(Has(atm_options, "NYF"), Has(rof_options, "NYF")),
+                     Implies(Has(atm_options, "IAF"), HasAny(rof_options, drof_iaf_modes)),
+                     Implies(HasAny(atm_options, jra_modes),
+                             HasAny(rof_options, drof_jra_modes)))),
          "Data atmosphere and data runoff forcings must come from the same dataset family (NYF, "
          "IAF, or JRA)."),
 
@@ -404,34 +424,45 @@ def constraints(variables, catalog):
 
         # cdeps/dlnd: SCPL and GCPL export land-ice forcing.
         (Implies(And(lnd == "dlnd", In(glc, ["cism", "dglc"])),
-                 In(lnd_option, ["SCPL", "GCPL"])),
+                 HasAny(lnd_options, ["SCPL", "GCPL"])),
          "A data land model can only drive a land ice model in snow-coupling mode (SCPL or "
          "GCPL)."),
 
         # cmeps config_component_cesm.xml: GLC_TWO_WAY_COUPLING is keyed on "DGLC%".
-        (Implies(glc == "dglc", glc_option != "(none)"),
+        (Implies(glc == "dglc", has_an_option(glc_options)),
          "Must pick a valid DGLC option."),
 
+        # Each ice sheet is named at most once. A rule of one GLC option would refuse what the
+        # catalog has: the compset T1850Gag (CISM2%AIS-EVOLVE%GRIS-EVOLVE) and the model grids
+        # of the two-sheet GLC grid ais8:gris4, e.g., f09_t232_ais8gris4. EVOLVE and NOEVOLVE,
+        # which stand for Greenland, take no other option, as CISM's config_component.xml
+        # matches them only alone (_CISM2%EVOLVE_); no compset of the catalog uses them.
+        (Implies(glc == "cism",
+                 And(HasAtMostOne(glc_options, ais_modes),
+                     HasAtMostOne(glc_options, greenland_modes),
+                     Not(And(has_ais, HasAny(glc_options, generic_cism))))),
+         "CISM names each ice sheet once, as AIS-EVOLVE or AIS-NOEVOLVE, and GRIS-EVOLVE or "
+         "GRIS-NOEVOLVE; EVOLVE and NOEVOLVE stand for Greenland alone and take no other "
+         "option."),
+
         # cism/cime_config/buildnml: one GLC_GRID entry per ice sheet of the compset.
-        (Implies(And(glc == "cism", In(glc_option, ais_modes)), glc_grid == "ais8"),
+        (Implies(And(glc == "cism", has_ais, Not(has_greenland)), glc_grid == "ais8"),
          "An Antarctic-only (AIS) CISM configuration requires the ais8 GLC grid."),
 
-        (Implies(And(glc == "cism", In(glc_option, gris_modes + greenland_only)),
-                 In(glc_grid, greenland_grids)),
+        (Implies(And(glc == "cism", has_greenland, Not(has_ais)), In(glc_grid, greenland_grids)),
          "A Greenland-only (GRIS, or EVOLVE/NOEVOLVE) CISM configuration requires a gris4 or "
          "gris20 GLC grid."),
 
-        (Implies(And(glc == "cism", In(glc_option, both_orders(ais_modes, gris_modes))),
-                 glc_grid == "ais8:gris4"),
+        (Implies(And(glc == "cism", has_ais, has_greenland), glc_grid == "ais8:gris4"),
          "Running both ice sheets (AIS and GRIS) requires the two-sheet ais8:gris4 GLC grid."),
 
         # CTSM: FATES does not support transient land use in CLM4.5 and CLM5.
-        (Implies(And(In(lnd_phys, ["CLM45", "CLM50"]), In(lnd_option, fates_modes)),
+        (Implies(And(In(lnd_phys, ["CLM45", "CLM50"]), HasAny(lnd_options, fates_modes)),
                  inittime != "HIST"),
          "FATES with CLM4.5/CLM5 does not support transient (HIST) land use."),
 
         # clm/cime_config/config_component.xml: CLM_NML_USE_CASE for NOANTHRO.
-        (Implies(In(lnd_option, noanthro_modes), inittime == "1850"),
+        (Implies(HasAny(lnd_options, noanthro_modes), inittime == "1850"),
          "NOANTHRO (no anthropogenic forcing) CLM configurations are only defined for the 1850 "
          "period."),
 
@@ -440,12 +471,12 @@ def constraints(variables, catalog):
          "CICE has no grid file for the tx0.25v1 ocean/ice grid."),
 
         # cdeps/datm/cime_config/config_component.xml.
-        (Implies(atm_option == "NLDAS2",
+        (Implies(Has(atm_options, "NLDAS2"),
                  And(inittime == "2000", In(atm_grid, ["0.125nldas2", "CLM_USRDAT"]))),
          "NLDAS2 forcing is a regional CONUS dataset: it requires the 0.125nldas2 (or "
          "CLM_USRDAT) grid and the 2000 period."),
 
-        (Implies(atm_option == "1PT",
+        (Implies(Has(atm_options, "1PT"),
                  In(atm_grid, ["1x1_mexicocityMEX", "1x1_vancouverCAN", "1x1_urbanc_alpha",
                                "CLM_USRDAT"])),
          "1PT tower forcing is only available for 1x1_mexicocityMEX, 1x1_vancouverCAN, "
@@ -453,7 +484,7 @@ def constraints(variables, catalog):
 
         # CLMBuildNamelist.pm: these grids "must use a compset with CN and CROP turned on".
         (Implies(In(atm_grid, ["1x1_smallvilleIA", "1x1_cidadinhoBR", "1x1_numaIA"]),
-                 In(lnd_option, crop_modes)),
+                 HasAny(lnd_options, crop_modes)),
          "The 1x1_smallvilleIA, 1x1_cidadinhoBR, and 1x1_numaIA grids require a BGC-CROP land "
          "configuration."),
 
@@ -531,15 +562,15 @@ def constraints(variables, catalog):
         (Implies(custom_grid, Implies(rof_grid == "r05mz", rof == "mizuroute")),
          "r05mz runoff grid can only be selected if MIZUROUTE is the runoff component."),
 
-        (Implies(custom_grid, In(rof_option, ["NYF", "IAF"]) == (rof_grid == "rx1")),
+        (Implies(custom_grid, HasAny(rof_options, ["NYF", "IAF"]) == (rof_grid == "rx1")),
          "When Core2 forcing is selected for the ocean component, the runoff grid must be set "
          "to rx1."),
 
-        (Implies(custom_grid, In(rof_option, drof_jra_modes) == (rof_grid == "JRA025")),
+        (Implies(custom_grid, HasAny(rof_options, drof_jra_modes) == (rof_grid == "JRA025")),
          "When JRA forcing is selected for the ocean component, the runoff grid must be set to "
          "JRA025."),
 
-        (Implies(custom_grid, (rof_option == "GLOFAS") == (rof_grid == "GLOFAS")),
+        (Implies(custom_grid, Has(rof_options, "GLOFAS") == (rof_grid == "GLOFAS")),
          "When GLOFAS forcing is selected for the ocean component, the runoff grid must be set "
          "to GLOFAS."),
 

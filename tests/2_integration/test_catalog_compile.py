@@ -5,7 +5,6 @@ compset, which takes minutes.
 """
 
 import glob
-import logging
 import re
 import shutil
 import xml.etree.ElementTree as ET
@@ -34,9 +33,6 @@ from visualCaseGen.specs.tables import long_name_parts, tables
 from visualCaseGen.specs.variables import NEW, NONE, variables
 from test_spec_constraints import compared_literals, declarations
 
-# do not show logger output
-logger = logging.getLogger()
-logger.setLevel(logging.CRITICAL)
 
 #: The keys of the grid variables in CIME's grid long names.
 GRID_KEYS = MappingProxyType({"ATM_GRID": "a", "LND_GRID": "l", "OCN_GRID": "oi",
@@ -425,7 +421,8 @@ def test_catalog_writes_its_files(cesm, tmp_path):
 def test_catalog_reports(cesm):
     require_beta09(cesm)
     catalog = cesm.catalog
-    assert len(catalog.entries) + len(catalog.dropped) == 263
+    # At least the model grids of the checkout: Create Case adds the custom grids it makes
+    assert len(catalog.entries) + len(catalog.dropped) >= 263
     assert len(catalog.dropped) == 22
     assert set(AIS8_GRIS4) <= {e.alias for e in catalog.entries}
     assert len(catalog.unreachable_entries()) == 4

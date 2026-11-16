@@ -31,9 +31,15 @@ GRID_VARIABLES = MappingProxyType({
     "rof": ("ROF_GRID",), "glc": ("GLC_GRID",), "wav": ("WAV_GRID",)})
 
 
+def is_dead(model):
+    """Return True for a dead model, e.g., xatm: a model that CESM uses to test the coupling,
+    whose name starts with x."""
+    return model.startswith("x")
+
+
 def _active(models):
     """Return the models of a class without the dead ones, e.g., xatm."""
-    return [m for m in models if not m.startswith("x")]
+    return [m for m in models if not is_dead(m)]
 
 
 def variables(catalog, extra_values=None):

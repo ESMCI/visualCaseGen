@@ -15,19 +15,17 @@ import z3
 
 from ProConPy.config_var import cvars
 from ProConPy.kernel.engine import Engine
-from ProConPy.kernel.spec import Spec, Stage, formula_variables, path_condition, stages
+from ProConPy.kernel.spec import (Choice, Has, SomeOfVar, Spec, Stage, When, formula_variables,
+                                  path_condition, stages)
 from ProConPy.stage import Guard as LegacyGuard
 from ProConPy.stage import Node as LegacyNode
 from ProConPy.stage import Stage as LegacyStage
-from visualCaseGen.pipeline import TITLES
+from visualCaseGen.pipeline import HEADINGS, TITLES
 from visualCaseGen.specs.cesm_spec import cesm_spec
 from visualCaseGen.specs.constraints import constraints
-from visualCaseGen.specs.variables import NEW
+from visualCaseGen.specs.variables import NEW, NONE
 from test_catalog_compile import STANDARD, full_spec, load, require_beta09
 
-# do not show logger output
-logger = logging.getLogger()
-logger.setLevel(logging.CRITICAL)
 
 #: The rules of the legacy engine that the CESM spec leaves out, since they compare a variable
 #: with a value that cesm3_0_beta09 does not have, and are always true on its catalog.
@@ -49,6 +47,30 @@ REWORDED = MappingProxyType({
         "WACCM-X (WX) requires a waccm_ma chemistry package (e.g., CT0MA); CAM's configure "
         "rejects the other chemistry options.",
 })
+
+#: The message of the rule that CISM names each ice sheet once.
+CISM_ONCE = ("CISM names each ice sheet once, as AIS-EVOLVE or AIS-NOEVOLVE, and GRIS-EVOLVE or "
+             "GRIS-NOEVOLVE; EVOLVE and NOEVOLVE stand for Greenland alone and take no other "
+             "option.")
+
+#: The constraints that no legacy rule has, with why.
+ADDED_RULES = MappingProxyType({
+    CISM_ONCE:
+        "the ConfigVar engine checks each option on its own, so it never sees a combination "
+        "of options; the catalog names each ice sheet once, e.g., in T1850Gag",
+})
+
+#: The rule on the simple CAM options, which the tables and the rule on the specialized physics
+#: imply.
+SIMPLE_CAM = "Simple CAM physics options can only be picked if all other components are stub."
+
+#: The rules on the glacier grid, which depend on the ice sheets that CISM's options name.
+GLACIER_GRID_RULES = (
+    "An Antarctic-only (AIS) CISM configuration requires the ais8 GLC grid.",
+    "A Greenland-only (GRIS, or EVOLVE/NOEVOLVE) CISM configuration requires a gris4 or gris20 "
+    "GLC grid.",
+    "Running both ice sheets (AIS and GRIS) requires the two-sheet ais8:gris4 GLC grid.",
+)
 
 #: The rewritten constraints that are stricter than the legacy rules, with why.
 STRICTER = MappingProxyType({
@@ -140,12 +162,25 @@ def domains(cesm, formulas):
 def test_constraints_are_the_legacy_rules(cesm):
     """Each rewritten constraint is equivalent to the legacy rule with the same message, or the
     message of REWORDED, on the values of the CESM spec's variables. The differences are those
-    of DROPPED, CONDITIONAL and STRICTER."""
+    of DROPPED, CONDITIONAL and STRICTER and those of the rules about one option. The rules of
+    ADDED_RULES are new.
+
+    A rule about one option, e.g., that CICE's PRES needs DOCN, tests whether the options
+    include it (Has), so it holds whatever other options come with it, since CIME reads an
+    option anywhere in a compset's name. The legacy rule compares the text of the options, so
+    it holds only for exactly the options of its literal, e.g., PRES but not PRES%CMIP6. The
+    two rules therefore agree when each set of options that they read holds one option, and
+    differ for some choice of two options in each set. These rules count as conditional, and
+    a condition of CONDITIONAL, if any, is needed with one option too. The rule of STRICTER
+    also tests options, and is stricter for any options.
+    """
     spec, v = cesm.spec, {x.name: x for x in cesm.spec.variables}
     legacy = {c.message: c.formula for c in cesm.relational}
     names = {c.name for c in constraints(v, cesm.catalog)}
-    rewritten = {c.message: c for c in spec.constraints if c.name in names}
+    rewritten = {c.message: c for c in spec.constraints
+                 if c.name in names and c.message not in ADDED_RULES}
     assert list(rewritten) == [REWORDED.get(m, m) for m in legacy if m not in DROPPED]
+    assert set(ADDED_RULES) <= names
     counts = dict(equivalent=0, conditional=0, stricter=0, dropped=0)
     for message, formula in legacy.items():
         # The legacy runoff grid of a custom grid is the runoff grid of the CESM spec, and a
@@ -161,22 +196,217 @@ def test_constraints_are_the_legacy_rules(cesm):
         constraint = rewritten[REWORDED.get(message, message)]
         new = spec.normalize(constraint.formula)
         same, assumed = new == formula, domains(cesm, [new, formula])
-        if message in CONDITIONAL:
-            condition = CONDITIONAL[message][0](v)
-            assert not holds(same, assumed), message
-            assert holds(same, assumed + [condition]), message
-            counts["conditional"] += 1
-        elif message in STRICTER:
+        conditions = [CONDITIONAL[message][0](v)] if message in CONDITIONAL else []
+        if message in STRICTER:
             assert holds(z3.Implies(new, formula), assumed), message
             assert not holds(z3.Implies(formula, new), assumed), message
             counts["stricter"] += 1
+        elif uses_has(constraint.formula):
+            assert agrees(cesm, 1, new, formula, conditions), message
+            assert not agrees(cesm, 2, new, formula, conditions), message
+            # The conditions are needed even with one option
+            assert not (conditions and agrees(cesm, 1, new, formula, [])), message
+            counts["conditional"] += 1
+        elif conditions:
+            assert not holds(same, assumed), message
+            assert holds(same, assumed + conditions), message
+            counts["conditional"] += 1
         else:
             assert holds(same, assumed), message
             counts["equivalent"] += 1
     print(f"\n{len(legacy)} legacy rules: {counts}")
-    assert counts == dict(
-        equivalent=len(legacy) - len(DROPPED) - len(CONDITIONAL) - len(STRICTER),
-        conditional=len(CONDITIONAL), stricter=len(STRICTER), dropped=len(DROPPED))
+    # The counts depend on the catalog through known(), so they are pinned for beta09 only
+    if cesm.catalog.tag.startswith("cesm3_0_beta09"):
+        assert counts == dict(equivalent=50, conditional=34, stricter=1, dropped=2)
+
+
+def uses_has(formula):
+    """Return True if a formula tests a set of options with Has, i.e., it contains a constant
+    whose z3 sort is a set.
+
+    z3.z3util.get_vars is not used, since it keeps one constant per name: the text of a
+    multi-select variable, a z3 string with the name of its set, could hide the set.
+    """
+    terms, seen = [formula], set()
+    while terms:
+        term = terms.pop()
+        if term.get_id() not in seen:
+            seen.add(term.get_id())
+            if z3.is_const(term) and z3.is_array(term):
+                return True
+            terms.extend(term.children())
+    return False
+
+
+def agrees(cesm, count, new, legacy, conditions):
+    """Return True if z3 proves that the normalized formulas of a rewritten rule and its
+    legacy rule agree when each set of options that they read holds count options and the
+    conditions hold."""
+    pair, chosen = options_of(cesm.spec, count, new, legacy)
+    return holds(pair[0] == pair[1], domains(cesm, pair) + chosen + conditions)
+
+
+def options_of(spec, count, *formulas):
+    """Return the formulas in which each multi-select variable holds count options, and the
+    formulas that choose those options.
+
+    Each test Has(X, value) becomes X_1 == value or ... or X_count == value, for strings X_i
+    that take different values of X. After normalizing, a formula tests a multi-select
+    variable only with Has. The formulas no longer contain the multi-select variables, so
+    their domain clauses, which z3 handles slowly, are not needed. Two or more options leave
+    out "(none)", which comes with no other option.
+    """
+    names = set().union(*(formula_variables(f) for f in formulas))
+    sets = [x for x in spec.variables if isinstance(x, SomeOfVar) and x.name in names]
+    pairs, chosen = [], []
+    for x in sets:
+        ones = [z3.String(f"{x.name}_{i}") for i in range(1, count + 1)]
+        pairs += [(Has(x, value), z3.Or([one == z3.StringVal(value) for one in ones]))
+                  for value in x.values]
+        values = [value for value in x.values if count == 1 or value != NONE]
+        chosen += [z3.Or([one == z3.StringVal(value) for value in values]) for one in ones]
+        if count > 1:
+            chosen.append(z3.Distinct(*ones))
+    result = [z3.substitute(f, *pairs) if pairs else f for f in formulas]
+    for formula in result:
+        assert not {x.name for x in sets} & formula_variables(formula), formula
+    return result, chosen
+
+
+#: For the rewritten rules about an option, cases that a rule decides unlike its legacy rule,
+#: since the options include more than its literal: an assignment, a variable, a value, and
+#: whether the value is valid. A value that is not valid names the rule, by the start of its
+#: message, among the reasons. Four rules have no case:
+#:  - the rule on the simple CAM options. The tables refuse a simple option with an option of
+#:    another physics, e.g., {HS94, CT1S1}, before any rule. With the rule on the specialized
+#:    physics, the tables imply this rule, so no case can show a difference.
+#:  - the three rules of GLACIER_GRID_RULES. With the rule that CISM names each ice sheet once,
+#:    they decide every set of options as the legacy rules do
+#:    (test_cism_options_name_each_ice_sheet_once).
+#: The old spec refuses the case of the CLM4.5 rule too. Its legacy rule accepts the case, but
+#: the legacy rule that CLM can only be forced by a land-forcing DATM mode allowed one option
+#: only. So the case shows that the spec still refuses CRUJRA2024 with CLM4.5 after that rule
+#: was loosened.
+OPTION_CASES = (
+    ("When in aquaplanet mode", {"COMP_OCN": "docn", "COMP_OCN_OPTION": {"AQP1", "DOM"}},
+     "OCN_GRID", "tx2_3v2", False),
+    ("SCAM (single-column CAM)", {"COMP_ATM": "cam", "COMP_ATM_OPTION": {"SCAM", "CT2S1"}},
+     "ATM_GRID", "0.9x1.25", False),
+    ("JRA forcing", {"COMP_ATM": "datm", "COMP_ATM_OPTION": {"JRA", "CPLHIST"}},
+     "ATM_GRID", "T62", False),
+    ("Core2 forcing can only", {"COMP_ATM": "datm", "COMP_ATM_OPTION": {"IAF", "CPLHIST"}},
+     "ATM_GRID", "TL319", False),
+    ("PORT", {"COMP_ATM": "cam", "COMP_ATM_OPTION": {"PORT", "CT1S1"}}, "COMP_OCN", "mom",
+     False),
+    ("CAM7 LT/MT/WA/WX", {"COMP_ATM": "cam", "COMP_ATM_PHYS": "CAM70",
+                          "COMP_ATM_OPTION": {"MT", "CT4S2", "PORT"}},
+     "ATM_GRID", "0.9x1.25", False),
+    ("WACCM-X", {"COMP_ATM": "cam", "COMP_ATM_PHYS": "CAM70"},
+     "COMP_ATM_OPTION", {"WX", "CSO", "PORT"}, False),
+    ("Specified dynamics", {"COMP_ATM": "cam", "COMP_ATM_OPTION": {"CT2S1", "NUDG"}},
+     "INITTIME", "2000", False),
+    ("SCAM runs", {"COMP_ATM": "cam", "COMP_ATM_OPTION": {"SCAM", "CT2S1"}},
+     "COMP_ROF", "mosart", False),
+    ("Aquaplanet data ocean", {"COMP_OCN": "docn", "COMP_OCN_OPTION": {"AQP1", "DOM"}},
+     "COMP_LND", "clm", False),
+    ("Prescribed CICE", {"COMP_ICE": "cice", "COMP_ICE_OPTION": {"PRES", "CMIP6"}},
+     "COMP_OCN", "mom", False),
+    ("With CAM and a prescribed-SST", {"COMP_ATM": "cam", "COMP_OCN": "docn",
+                                       "COMP_OCN_OPTION": {"DOM"}, "COMP_ICE": "cice"},
+     "COMP_ICE_OPTION", {"PRES", "CMIP6"}, True),
+    ("The slab ocean model", {"COMP_OCN": "docn", "COMP_OCN_OPTION": {"SOM"},
+                              "COMP_ICE": "cice"},
+     "COMP_ICE_OPTION", {"PRES", "CMIP6"}, False),
+    ("DOCN%IAF", {"COMP_OCN": "docn"}, "COMP_OCN_OPTION", {"IAF", "DOM"}, False),
+    ("DATM%MOSARTTEST", {"COMP_ATM": "datm"}, "COMP_ATM_OPTION", {"MOSARTTEST", "CPLHIST"},
+     False),
+    ("CLM can only be forced", {"COMP_ATM": "datm", "COMP_LND": "clm", "COMP_OCN": "socn",
+                                "COMP_ICE": "sice"},
+     "COMP_ATM_OPTION", {"GSWP3v1", "CPLHIST"}, True),
+    ("CLM4.5 has no tuning mode", {"COMP_ATM": "datm", "COMP_LND": "clm",
+                                   "COMP_LND_PHYS": "CLM45"},
+     "COMP_ATM_OPTION", {"CRUJRA2024", "CPLHIST"}, False),
+    ("Land-only DATM forcings", {"COMP_ATM": "datm", "COMP_ATM_OPTION": {"GSWP3v1", "CPLHIST"}},
+     "COMP_OCN", "docn", False),
+    ("Data atmosphere and data runoff", {"COMP_ATM": "datm", "COMP_ROF": "drof",
+                                         "COMP_ATM_OPTION": {"NYF", "CPLHIST"}},
+     "COMP_ROF_OPTION", {"JRA"}, False),
+    ("Data atmosphere and data runoff", {"COMP_ATM": "datm", "COMP_ROF": "drof",
+                                         "COMP_ATM_OPTION": {"NYF"}},
+     "COMP_ROF_OPTION", {"NYF", "IAF"}, True),
+    ("A data land model", {"COMP_LND": "dlnd", "COMP_GLC": "cism"},
+     "COMP_LND_OPTION", {"SCPL", "LCPL"}, True),
+    ("FATES with CLM4.5/CLM5", {"COMP_LND": "clm", "COMP_LND_PHYS": "CLM50",
+                                "COMP_LND_OPTION": {"FATES", "BGC"}},
+     "INITTIME", "HIST", False),
+    ("NOANTHRO", {"COMP_LND": "clm", "COMP_LND_OPTION": {"SP-NOANTHRO", "BGC"}},
+     "INITTIME", "2000", False),
+    ("NLDAS2 forcing", {"COMP_ATM": "datm", "COMP_ATM_OPTION": {"NLDAS2", "CPLHIST"}},
+     "INITTIME", "1850", False),
+    ("1PT tower forcing", {"COMP_ATM": "datm", "COMP_ATM_OPTION": {"1PT", "CPLHIST"}},
+     "ATM_GRID", "0.9x1.25", False),
+    ("The 1x1_smallvilleIA", {"COMP_LND": "clm", "ATM_GRID": "1x1_smallvilleIA"},
+     "COMP_LND_OPTION", {"BGC-CROP", "FATES"}, True),
+    ("When Core2 forcing", {"GRID_MODE": "Custom", "COMP_ROF": "drof",
+                            "COMP_ROF_OPTION": {"NYF", "IAF"}},
+     "ROF_GRID", "r05", False),
+    ("When JRA forcing", {"GRID_MODE": "Custom", "COMP_ROF": "drof",
+                          "COMP_ROF_OPTION": {"JRA", "JRA-1p5-2023"}},
+     "ROF_GRID", "r05", False),
+    ("When GLOFAS forcing", {"GRID_MODE": "Custom", "COMP_ROF": "drof",
+                             "COMP_ROF_OPTION": {"GLOFAS", "NULL"}},
+     "ROF_GRID", "r05", False),
+)
+
+
+def test_a_rule_about_an_option_holds_whatever_options_come_with_it(cesm):
+    """Each case of OPTION_CASES is decided as it says: a rule about an option applies when
+    the options include it, e.g., PRES%CMIP6 needs DOCN as PRES does. Every rewritten rule
+    that tests options has a case, except the four that OPTION_CASES names."""
+    # The cases name options of the cesm3_0_beta09 catalog, e.g., CT2S1 and CRUJRA2024
+    require_beta09(cesm)
+    engine = Engine(cesm.spec)
+    variables = {x.name: x for x in cesm.spec.variables}
+    rules = {c.message: c.formula for c in constraints(variables, cesm.catalog)}
+    for start, sigma, name, value, valid in OPTION_CASES:
+        assert any(m.startswith(start) for m in rules), start
+        sigma = {n: frozenset(x) if isinstance(x, set) else x for n, x in sigma.items()}
+        value = frozenset(value) if isinstance(value, set) else value
+        assert engine.valid(sigma, name, value) is valid, start
+        if not valid:
+            reasons = engine.explain(sigma, name, value).assertions
+            assert any(n.startswith(start) for _, n in reasons), start
+    without = {m for m, formula in rules.items() if uses_has(formula)
+               and m not in ADDED_RULES and not any(m.startswith(c[0]) for c in OPTION_CASES)}
+    assert without == {SIMPLE_CAM, *GLACIER_GRID_RULES}
+
+
+def test_cism_options_name_each_ice_sheet_once(cesm):
+    """CISM's options name each ice sheet at most once, and EVOLVE or NOEVOLVE stands alone;
+    an Antarctic and a Greenland option together, as in CESM's two-sheet compsets, are valid.
+    The compsets' row is that of the legacy rules (test_rows_are_those_of_the_legacy_rules),
+    so the rule excludes no compset of the catalog. With this rule and the table constraint
+    "GLC options or (none)", the rules of GLACIER_GRID_RULES are equivalent to the legacy
+    rules."""
+    # The test names CISM's options of the cesm3_0_beta09 catalog
+    require_beta09(cesm)
+    spec = cesm.spec
+    formulas = {c.name: c.formula for c in spec.constraints}
+    given = [spec.normalize(formulas[n]) for n in (CISM_ONCE, "GLC options or (none)")]
+    legacy = {c.message: c.formula for c in cesm.relational}
+    for message in GLACIER_GRID_RULES:
+        new, old = spec.normalize(formulas[message]), spec.normalize(legacy[message])
+        assert holds(new == old, domains(cesm, [new, old, *given]) + given), message
+    engine = Engine(spec)
+    sigma = {"COMP_GLC": "cism"}
+    for options, valid in ((("AIS-EVOLVE", "AIS-NOEVOLVE"), False),
+                           (("GRIS-EVOLVE", "GRIS-NOEVOLVE"), False),
+                           (("EVOLVE", "NOEVOLVE"), False), (("EVOLVE", "GRIS-EVOLVE"), False),
+                           (("NOEVOLVE", "AIS-NOEVOLVE"), False),
+                           (("AIS-EVOLVE", "GRIS-NOEVOLVE", "EVOLVE"), False),
+                           (("AIS-EVOLVE", "GRIS-EVOLVE"), True),
+                           (("AIS-EVOLVE", "GRIS-NOEVOLVE"), True), (("EVOLVE",), True)):
+        assert engine.valid(sigma, "COMP_GLC_OPTION", frozenset(options)) is valid, options
 
 
 def legacy_stages():
@@ -306,7 +536,27 @@ def test_values_a_cesm_version_lacks_decide_their_comparisons(cesm, caplog):
     with caplog.at_level(logging.WARNING, logger="visualCaseGen.specs.constraints"):
         result = constraints(variables, cesm.catalog)
     warned = " ".join(r.getMessage() for r in caplog.records)
-    for name, value in lacking.items():
-        assert f"{name} = {value!r}" in warned
+    # A rule tests whether the options include NLDAS2, and compares the other two
+    assert "COMP_ATM_OPTION has 'NLDAS2'" in warned
+    assert "ATM_GRID = 'ne30np4'" in warned and "COMP_ROF = 'mizuroute'" in warned
     # The spec accepts the constraints: every literal they compare with is a value
     Spec(list(variables.values()), result, [], [Stage("All", [])])
+
+
+def test_each_branch_of_a_choice_has_a_heading(cesm):
+    """pipeline.HEADINGS names the first stage of each branch of a Choice, and no other stage,
+    so that the frontends show every branch under its heading. A renamed first stage would
+    otherwise lose its heading without a failure."""
+    firsts = []
+
+    def walk(nodes):
+        for node in nodes:
+            if isinstance(node, Choice):
+                for when in node.whens:
+                    firsts.append(stages(when.pipeline)[0].name)
+                    walk(when.pipeline)
+            elif isinstance(node, When):
+                walk(node.pipeline)
+
+    walk(cesm.spec.pipeline)
+    assert set(HEADINGS) == set(firsts)
