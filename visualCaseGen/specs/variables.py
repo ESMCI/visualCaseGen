@@ -25,6 +25,10 @@ NONE = "(none)"
 #: The grid value that stands for an ocean grid made in the session.
 NEW = "(new)"
 
+#: The values of a model filter, e.g., COMP_OCN_FILTER, that keep every compset, and that keep
+#: the compsets in which the class is a stub or a dead model.
+FILTER_ANY, FILTER_NONE = "any", "none"
+
 #: The grid variables of each of CIME's grid names.
 GRID_VARIABLES = MappingProxyType({
     "atm": ("ATM_GRID",), "lnd": ("LND_GRID",), "ocnice": ("OCN_GRID", "ICE_GRID"),
@@ -35,6 +39,16 @@ def is_dead(model):
     """Return True for a dead model, e.g., xatm: a model that CESM uses to test the coupling,
     whose name starts with x."""
     return model.startswith("x")
+
+
+def model_kind(c, model):
+    """Return the kind of a model of class c: "stub" for s<class>, e.g., satm, "data" for
+    d<class>, "" for a dead model, e.g., xatm, and "active" for the others."""
+    if model == f"s{c.lower()}":
+        return "stub"
+    if model == f"d{c.lower()}":
+        return "data"
+    return "" if is_dead(model) else "active"
 
 
 def _active(models):
@@ -66,9 +80,9 @@ def variables(catalog, extra_values=None):
     add("COMPSET_MODE", ["Standard", "Custom"])
     add("SUPPORT_LEVEL", ["All", "Supported"])
     for c in CLASSES:
-        stub = "s" + c.lower()
-        add(f"COMP_{c}_FILTER",
-            ["any"] + [m for m in _active(catalog.models[c]) if m != stub] + ["none"])
+        add(f"COMP_{c}_FILTER", [FILTER_ANY] + [
+            m for m in _active(catalog.models[c]) if model_kind(c, m) != "stub"]
+            + [FILTER_NONE])
     add("COMPSET_ALIAS", [s.alias for s in catalog.compsets])
     add("INITTIME", catalog.inittimes)
     for c in CLASSES:

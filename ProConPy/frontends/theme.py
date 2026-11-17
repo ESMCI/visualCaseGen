@@ -40,7 +40,12 @@ COLORS = MappingProxyType({
     "background": Color("--jp-layout-color1", "#ffffff", "#111111"),
     "surface": Color("--jp-layout-color0", "#ffffff", "#000000"),
     "panel": Color("--jp-border-color2", "#e0e0e0", "#424242"),
+    "category": Color("--jp-info-color1", "#0097a7", "#4dd0e1"),
 })
+
+#: The strength of the color "category" for each category of options (see screen.Category),
+#: e.g., kinds of models, in the order of a diagram's categories, in percent.
+CATEGORY_STRENGTHS = (100, 22, 0)
 
 #: The spacing steps, in pixels.
 SPACING = MappingProxyType({"xs": 2, "s": 4, "m": 8, "l": 16})

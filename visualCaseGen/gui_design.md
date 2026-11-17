@@ -14,7 +14,8 @@ gives the parts and how they fit.
    Python process) and `ToolRun` (a thread).
  - `startup.py`: named startup phases, timed and run in order; `log.py`: the log of one GUI.
  - `theme.py`: the design tokens; `text.py`: the text adapter.
- - `ipywidgets/adapter.py` and `ipywidgets/style.py`: the Jupyter adapter and its CSS.
+ - `ipywidgets/adapter.py` and `ipywidgets/style.py`: the Jupyter adapter and its CSS;
+   `ipywidgets/diagram.py`: the SVG drawing of a diagram.
 
 visualCaseGen, the kernel GUI only: `presentation.py` (the table of fields, the summaries and
 the suggestions), `configuration.py` (`SessionConfig`, the mapping of decision 1), and
@@ -30,14 +31,19 @@ Screen(phase, title, startup, overview, cards, status_line, log, log_level, view
 StartupPanel(phases=(Phase(name, seconds, state), ...), failed, message, details)
 OverviewEntry(stage, title, state, heading, summary)     # closed, active or upcoming
 StageCard(stage, title, description, headings, state, summary, buttons, fields, tool,
-          message, prompt, just_closed, progress, focus)  # focus: open; else folded
-Field(name, kind, label, hint, group, text, editable, message,   # all fields
+          message, prompt, just_closed, progress, focus,  # focus: open; else folded
+          group, diagram, categories, presets)            # group: the one shown
+Field(name, kind, label, hint, group, others_label, text, editable, message,   # all fields
       options, search, total, unavailable, show_unavailable,      # lists
       apply,                                                      # checkbox lists
       path, folder, pattern, rows, columns, cells,                # paths, matrices
       implied, suggested)                                         # hints
-Apply(ticked, changes, allowed, reason)       # what Apply would do to a checkbox list
-OptionRow(text, description, valid, selected, ticked, reason)
+Apply(ticked, changes, allowed, reason, last) # what Apply would do to a checkbox list
+OptionRow(text, description, valid, selected, ticked, reason, category)
+Diagram(hub, nodes=(Node(group, title, value, category, hint, prompt, place), ...),
+        hub_detail, caption_label, caption=(Segment(text, category, unset), ...))
+Category(name, label, description, link)      # Presentation.categories(), in order
+Preset(name, label, description, values)
 ToolPanel(title, actions, fields, state, log, result, result_ok, details, links, can_cancel)
 Button(name, label, enabled, hint, role)      # role: danger, safe or ""
 Prompt(text, buttons, stage, level)           # level: danger or info
@@ -45,18 +51,28 @@ Message(level, text, details)
 ```
 Intents (`Intent.<kind>(...)`): `start`, `set`, `pick`, `toggle`, `apply`, `search`, `page`,
 `unavailable`, `explain`, `button` (apply_defaults, revert, reopen, back, confirm, continue,
-change_confirmed, cancel, start_over), `run_tool`, `cancel_tool`, `show` and `log_level`. A cell
-of a matrix field is set by its name, e.g., `set FSURDAT_MATRIX/<row>/3` (`screen.cell_name`).
-`handle(intent)` returns the next screen and an `Outcome`: accepted, refused, undecided, error,
-or none.
+change_confirmed, cancel, start_over), `preset`, `show_group`, `run_tool`, `cancel_tool`,
+`show` and `log_level`. A cell of a matrix field is set by its name, e.g.,
+`set FSURDAT_MATRIX/<row>/3` (`screen.cell_name`). `handle(intent)` returns the next screen and
+an `Outcome`: accepted, refused, undecided, error, or none.
+
+## Groups and the compset diagram
+A card whose fields all have groups shows one group at a time (`StageCard.group`): the group
+the user chose (`show_group`) while its values stay, or else the next group that needs a value.
+The card's diagram (`Presentation.diagram`) chooses the group by its nodes; without a diagram,
+a row of the groups' names does. Options with categories (`Presentation.categories`) are cards
+in one column per category. visualCaseGen draws Models to Include and the three stages of a
+custom compset as CESM's coupler with the component classes around it, as in the CESM
+tutorial, with the compset long name below. Its categories are the kinds of models: active,
+data and stub. The drawing, its colors and its motion are described in `ipywidgets/diagram.py`.
 
 ## Field kinds
  - buttons: the modes, OCN_GRID_EXTENT, OCN_CYCLIC_X, OCN_IC_MODE, the Booleans of fsurdat;
-   COMP_<c>_FILTER, COMP_<c> and COMP_<c>_PHYS in equal columns, one per class, without the
-   dead test models, which `presentation.hidden` leaves out.
+   COMP_<c>_FILTER, COMP_<c> and COMP_<c>_PHYS, without what `presentation.hidden` leaves
+   out, e.g., the dead test models and the physics of the other models.
  - option table: COMPSET_ALIAS, GRID and the component grids.
- - checkbox list: COMP_<c>_OPTION, one accordion section per class. Ticks make a draft, which
-   "Apply (N options)" sends.
+ - checkbox list: COMP_<c>_OPTION. Ticks make a draft, which "Finalize selection (N)" sends,
+   a button on the line of the option ticked last.
  - dropdown: INITTIME and MACHINE, with the valid options only.
  - number: OCN_NX, OCN_NY, OCN_LENX, OCN_LENY, T_REF and the numbers of fsurdat.
  - text: the names, e.g., CUSTOM_OCN_GRID_NAME, and FSURDAT_AREA_SPEC.
@@ -69,28 +85,24 @@ text box sends its value when it loses the focus, so a stage with a text or numb
 with a Continue, something to click after typing. A variable without a row in
 `presentation.FIELDS` gets its kind from its declaration.
 
-The field's `implied` is the only value the session leaves: the only valid option of a
-one-value field once every option is decided, the session's implied value of a set
-(`View.implied`, since the empty set may be valid too), or that of a number. A field without
-one may show the presentation's suggestion (`Presentation.suggestions`, `Field.suggested`) as a
-button "Use <value>"; nothing is filled in. visualCaseGen suggests the land mesh, the surface
+The field's `implied` is the session's implied value (`View.implied`), asked of a field with
+one valid option, e.g., a set, where the empty set may be valid too, and of a number. The
+frontend never works an implied value out itself. A field without one may show the
+presentation's suggestion (`Presentation.suggestions`, `Field.suggested`) as a button
+"Use <value>"; nothing is filled in. visualCaseGen suggests the land mesh, the surface
 data and the area to modify, with the functions of `tools/clm_modifiers.py`.
 
 ## What asks for attention
 A question the user answers (a prompt: Confirm, Continue, Change or Cancel, Start over, Apply)
-is framed as a dialog in its card, and so is an error or a warning. One of them asks at a time
-(`Controller._attention`): a question that holds the user's change; else the refusal of the
-last intent, at its field or in the card, while the stage's own question waits until the next
-intent; else that question. A refused question is red and says why.
+is framed as a dialog in its card, and so is an error or a warning. One of them asks at a time,
+by urgency (`Controller._attention`).
 
 ## Tools
-A tool has a name, the configuration names it reads, its actions, its own fields (screen
-`Field`s) and state, and `run(action, config, log, cancel) -> ToolResult`. The values a tool
-makes for later tools come from `Tool.provides()`, e.g., mom6_forge's `MB_ATTEMPT_ID`; the
-controller's configuration puts them in front of `SessionConfig`. `ToolRun` runs a tool in a
-thread on a copy of the configuration and posts its news to the GUI's event loop with
-`call_soon_threadsafe`; without a loop, `wait_for_tool` waits. A run of a stage that stops being
-active is cancelled, and while a tool runs, its fields cannot be set.
+`tools.py` describes a tool and its run. The controller's configuration puts the values a tool
+makes for later tools (`Tool.provides()`, e.g., mom6_forge's `MB_ATTEMPT_ID`) in front of
+`SessionConfig`. `ToolRun` posts its news to the GUI's event loop with `call_soon_threadsafe`;
+without a loop, `wait_for_tool` waits. A run of a stage that stops being active is cancelled,
+and while a tool runs, its fields cannot be set.
 
 A stage that waits for a confirmation asks for it below the panel, with what is left from
 `tool.confirmable(config)`: by default, a successful last run whose inputs and own fields are
@@ -99,21 +111,14 @@ since the mom6_forge notebook writes its files outside the GUI, and a click chec
 tool's action is enabled while an input is missing, since the value typed last arrives just
 before the click; a click with an input still missing names it. A successful Create Case
 confirms Launch at once (`confirms=("create",)`). Start over reverts the first stage and resets
-the tools (`Tool.reset`), and a reopened launch stage drops the run that confirmed it.
-The tools: mom6_forge writes the notebook of a new attempt, and Confirm checks the grid's files;
-the CLM modifiers run CESM's tools as subprocesses; the runoff map takes the standard map, a new
-map from Rmax and Fold, or no map ("skip"); the WW3 inputs; the case creator's Show Commands and
-Create Case.
-The map generator and the WW3 writer run in a new Python process (`run_function`), so their
-printed progress reaches the panel and Cancel terminates them.
+the tools (`Tool.reset`), and a reopened launch stage drops the run that confirmed it. The map
+generator and the WW3 writer run in a new Python process (`run_function`).
 
 ## The case creator's plan
-`plan(config, cime)` returns a `Plan`: its steps, the ccs_config entries it writes, and the
-error that stops it, if any. `show` prints the steps as "Show Commands" did and `execute` runs
-them; both raise the error at the end, and after a failure `restore_ccs_config` puts ccs_config
-back. A custom grid's `<model_grid>` has `<grid name="glc">` from CUSTOM_GLC_GRID unless it is
-null, and the xmlchange path sets GLC_GRID. `tests/1_unit/test_case_plan.py` compares the
-printed plans of seven configurations with recorded texts.
+`case_plan.py` describes the plan. A custom grid's `<model_grid>` has `<grid name="glc">` from
+CUSTOM_GLC_GRID unless it is null, and the xmlchange path sets GLC_GRID.
+`tests/1_unit/test_case_plan.py` compares the printed plans of seven configurations with
+recorded texts.
 
 ## Errors and logs
  - An intent: the controller catches. The message goes to the stage card with the traceback as
@@ -122,13 +127,11 @@ printed plans of seven configurations with recorded texts.
    "Try again".
  - A tool: `ToolRun` catches, and the case creator keeps the traceback of its own failures.
    The panel shows the result, the details and the output.
-`Log` keeps the records of `ProConPy`, `visualCaseGen` and the CIME interface (logger
-`"  cime_interface"`) at its level, and those of CIME at CIME's own level, and keeps them from
-the root logger's handlers. Several logs can hold a logger, e.g., after a notebook cell ran again;
-the last one to leave puts it back. The root logger is never changed. The header's one button
-reads "Help", or the warnings and errors since the log was read; it opens the help with the log.
-The widgets do not show the status line, since the cards show each outcome; the text adapter
-prints it.
+`Log` (see `log.py`) keeps the records of `ProConPy`, `visualCaseGen` and the CIME interface
+(logger `"  cime_interface"`) at its level, and those of CIME at CIME's own level. The
+header's one button reads "Help", or the warnings and errors since the log was read; it opens
+the help with the log. The widgets do not show the status line, since the cards show each
+outcome; the text adapter prints it.
 
 ## Screens
 Every reached stage is a bordered card in pipeline order. One card is open; the others fold to
@@ -161,15 +164,10 @@ document's link and does not scroll.
    intents and receive screens as JSON (`dataclasses.asdict`; frozensets as lists).
  - A saved catalog: the startup phases "CIME interface" and "catalog" are the seam, replaced by
    reading a saved `Catalog`. Its `cime` must then carry what the GUI reads from CIME's
-   interface, not only what the case creator's Show Commands reads (`cimeroot`, `machine`,
-   `project_required`, `clm_flanduse`):
-   - the descriptions of the options: `compsets`, `long_compset_desc`, `resolutions`,
-     `comp_phys`, `comp_phys_desc`, `comp_options` and `comp_options_desc` (`derived.tooltips`);
-   - the output folder: `cime_output_root` and `cimeroot` (`CesmPresentation.output_root`);
-   - the CLM suggestions: `din_loc_root`, `domains` and `clm_fsurdat`;
-   - a custom grid: the ccs_config files under `srcroot` and `get_mesh_path` (the plan), and
-     `maps` (the runoff map).
+   interface, beyond what Show Commands reads: the descriptions of the options
+   (`derived.tooltips`), the output folder (`CesmPresentation.output_root`), the CLM
+   suggestions, and for a custom grid the ccs_config files, the meshes and the maps.
    `GUI(engine="kernel", tools=False)` leaves out the tools; a demo without custom grids needs
-   none of the last item.
+   none of the last.
  - A batch run: the lines of the text adapter are already a script (see the demo notebook and
    `tests/2_integration/test_kernel_gui.py`).

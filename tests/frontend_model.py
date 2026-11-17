@@ -5,7 +5,8 @@ only when it is called.
 
 The model asks a kind; a standard kind takes a preset from a long list, and a custom kind asks
 physics, shown as a dropdown, and extras (a set). Then a domain (extent, length and a name), a
-build stage with room for a tool, and an output folder.
+build stage with room for a tool, and an output folder. The trio (trio_spec) is a stage of
+three models, which TrioPresentation shows in a diagram, with presets.
 """
 
 import importlib
@@ -16,7 +17,8 @@ import types
 from z3 import Implies, Or
 
 from ProConPy.frontends.controller import ACCEPTED, NONE, REFUSED, Controller
-from ProConPy.frontends.screen import DROPDOWN, OPTION_TABLE, FieldSpec, Presentation
+from ProConPy.frontends.screen import (BUTTONS, DROPDOWN, OPTION_TABLE, Category, Diagram,
+                                       FieldSpec, Node, Presentation, Preset, Segment)
 from ProConPy.frontends.text import parse
 from ProConPy.frontends.tools import Tool, ToolResult, run_subprocess
 from ProConPy.kernel.session import Session
@@ -183,3 +185,44 @@ def changing_state(module):
             changing += [f"{name}.{attr}" for attr, member in vars(value).items()
                          if not attr.startswith("__") and not isinstance(member, constant)]
     return changing
+
+
+def trio_spec(stage="Trio"):
+    """Return a spec of one stage, by default Trio, with three models a, b and c of one class
+    each: a live model or a fake one; x of a needs p of b, and q of b needs n of c."""
+    a, b, c = OneOfVar("a", ("x", "y")), OneOfVar("b", ("p", "q")), OneOfVar("c", ("m", "n"))
+    return Spec([a, b, c], [Constraint("x needs p", Implies(a == "x", b == "p"), "x needs p."),
+                            Constraint("q needs n", Implies(b == "q", c == "n"), "q needs n.")],
+                [], [Stage(stage, ["a", "b", "c"])])
+
+
+class TrioPresentation(Presentation):
+    """The trio as buttons, one group per model, in a diagram whose hub is "Hub": the options
+    x, p and m are live models, the others fake ones, and a preset "live" picks the live
+    ones."""
+
+    CATEGORIES = (Category("live", "Live", "runs.", "both"), Category("fake", "Fake",
+                                                                       "reads data.", "in"))
+    KINDS = {"x": "live", "p": "live", "m": "live", "y": "fake", "q": "fake", "n": "fake"}
+
+    def field(self, session, name):
+        return FieldSpec(kind=BUTTONS, label="model", group=name.upper())
+
+    def categories(self):
+        return self.CATEGORIES
+
+    def option_categories(self, session, name):
+        return dict(self.KINDS)
+
+    def diagram(self, session, stage):
+        nodes = []
+        for name in ("a", "b", "c"):
+            value = session.configuration.get(name) or ""
+            nodes.append(Node(name.upper(), f"Class {name}", value,
+                              category=self.KINDS.get(value, "")))
+        caption = tuple(Segment(n.value or "?", n.category, not n.value) for n in nodes)
+        return Diagram("Hub", tuple(nodes), "", "Name", caption)
+
+    def presets(self, session, stage):
+        return (Preset("live", "All live", "", (("a", "x"), ("b", "p"), ("c", "m"))),
+                Preset("clash", "A clash", "", (("a", "x"), ("b", "q"))))

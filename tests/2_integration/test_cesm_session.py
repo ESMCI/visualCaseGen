@@ -48,9 +48,9 @@ CONFIRMED = ("NewOceanGrid", "MeshMaskModifier", "Fsurdat", "RunoffToOceanMappin
 AUTO_DEFAULTS = ("MeshMaskModifier", "Launch")
 
 #: The stages that the earlier choices may determine.
-SKIPPED_IF_IMPLIED = ("ComponentPhysics", "ComponentOptions", "AtmosphereGrid", "OceanGridMode",
-                      "OceanGrid", "LandGrid", "RunoffGrid", "GlacierGrid", "WaveGridMode",
-                      "WaveGrid")
+SKIPPED_IF_IMPLIED = ("Components", "ComponentPhysics", "ComponentOptions", "AtmosphereGrid",
+                      "OceanGridMode", "OceanGrid", "LandGrid", "RunoffGrid", "GlacierGrid",
+                      "WaveGridMode", "WaveGrid")
 
 #: The variables that no stage asks.
 IN_NO_STAGE = ("ICE_GRID", "MASK_GRID", "ROF_OCN_MAPPING_RMAX", "ROF_OCN_MAPPING_FOLD")

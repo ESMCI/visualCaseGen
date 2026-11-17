@@ -10,7 +10,7 @@ import ipywidgets as w
 import pytest
 from z3 import Implies
 
-from ProConPy.frontends.controller import ACCEPTED, NONE, REFUSED, Controller
+from ProConPy.frontends.controller import ACCEPTED, NONE, REFUSED, Controller, Intent
 from ProConPy.frontends.ipywidgets.adapter import Adapter
 from ProConPy.frontends.ipywidgets.style import css
 from ProConPy.frontends.log import Log
@@ -62,7 +62,11 @@ def rules(sheet):
     """Return the rules of a style sheet as {selector: {property: value}}. A rule with several
     selectors gives its properties to each, and a later rule adds to the properties of a
     selector, or overrides them. The selectors are in the order of their last rules, the
-    order in which a rule wins over an earlier one of the same specificity."""
+    order in which a rule wins over an earlier one of the same specificity. The rules in a
+    media query count as rules; the steps of keyframes, which are named, not scoped, do
+    not."""
+    sheet = re.sub(r"@keyframes\s+[\w-]+\s*\{(?:[^{}]*\{[^{}]*\})*\s*\}", "", sheet)
+    sheet = re.sub(r"@media[^{]*\{((?:[^{}]*\{[^{}]*\})*)\s*\}", r"\1", sheet)
     result = {}
     for selectors, body in re.findall(r"([^{}]+)\{([^{}]*)\}", sheet):
         properties = {}
@@ -115,25 +119,31 @@ def test_an_option_table_searches_and_pages():
 
 
 def test_a_checkbox_list_applies_its_draft():
-    """Ticks make a draft, and a question with Apply appears: in a red frame with the
-    reason while the session refuses the draft, and in a blue one, with Apply green and
-    enabled, once it accepts it."""
+    """Ticks make a draft, and the line of the option ticked last has the Finalize button:
+    disabled, with the reason below the line, while the session refuses the draft, and
+    green and enabled once it accepts it."""
     adapter = gui()
     adapter.control("pick", "kind", "custom").click()
     adapter.control("pick", "physics").value = "simple"
     with pytest.raises(KeyError):
         adapter.control("apply", "extras")
+
+    def line(option):
+        check = adapter.control("toggle", "extras", option)
+        return next(x for x in widgets_in(card_widget(adapter, "Extras"))
+                    if "pcp-check-line" in classes(x) and check in list(widgets_in(x)))
+
     adapter.control("toggle", "extras", "heat").value = True
     apply = adapter.control("apply", "extras")
-    assert apply.disabled and apply.description == "Apply (1 option)"
-    question = find(card_widget(adapter, "Extras"), "pcp-prompt")
-    assert "pcp-prompt-danger" in classes(question)
+    assert apply.disabled and apply.description == "Finalize selection (1)"
+    assert apply in list(widgets_in(line("heat")))
+    assert any("energy or mass" in t for t in texts(find(line("heat"), "pcp-alert")))
     adapter.control("toggle", "extras", "energy").value = True
     apply = adapter.control("apply", "extras")
     assert not apply.disabled and "pcp-button-safe" in classes(apply)
-    assert apply.description == "Apply (2 options)"
-    question = find(card_widget(adapter, "Extras"), "pcp-prompt")
-    assert "pcp-prompt-info" in classes(question)
+    assert apply.description == "Finalize selection (2)"
+    assert apply in list(widgets_in(line("energy")))
+    assert find(card_widget(adapter, "Extras"), "pcp-alert") is None
     apply.click()
     assert adapter.controller.session.configuration["extras"] == frozenset({"heat", "energy"})
 
@@ -241,36 +251,38 @@ def test_controls_are_the_shown_widgets_that_send_intents():
     assert ("pick", "preset", "p01") in keys
 
 
-def test_checkbox_lists_are_sections_the_user_opens():
-    """Checkbox lists of groups are the sections of an accordion, titled by their values.
-    The first section without a value is open; a section the user opens stays open while
-    the user ticks there, and once the open section is applied, the next without a value
-    opens."""
+def test_a_card_of_groups_without_a_diagram_names_its_groups():
+    """A card whose fields all have groups, without a diagram, shows one group's fields below
+    a row of the groups' names and values. A click on a name shows that group, which stays
+    shown while the user ticks there; once its value changes, the next group without a value
+    is shown."""
     first = SomeOfVar("first", ("a", "b"), separator="+")
     second = SomeOfVar("second", ("c", "d"), separator="+")
     third = SomeOfVar("third", ("e", "f"), separator="+")
     spec = Spec([first, second, third], [], [], [Stage("Options", ["first", "second", "third"])])
 
-    class Sections(Presentation):
+    class Groups(Presentation):
         def field(self, session, name):
             return FieldSpec(kind=CHECKBOX_LIST, group=name.upper())
 
-    adapter = Adapter(controller(spec, presentation=Sections()))
-    sections = adapter.control("sections")
-    assert isinstance(sections, w.Accordion) and sections.selected_index == 0
-    assert sections.titles == ("FIRST: not set", "SECOND: not set", "THIRD: not set")
-    # A section is no column
-    assert find(sections, "pcp-column") is None
-    sections.selected_index = 2
+    adapter = Adapter(controller(spec, presentation=Groups()))
+
+    def names():
+        return [(b.description, "pcp-selected" in classes(b))
+                for b in find(adapter.root, "pcp-group-names").children]
+
+    def shown():
+        return {key[1] for key, _ in adapter.controls() if key[0] == "toggle"}
+
+    assert names() == [("FIRST: not set", True), ("SECOND: not set", False),
+                       ("THIRD: not set", False)]
+    assert shown() == {"first"}
+    adapter.control("show group", "Options", "THIRD").click()
     adapter.control("toggle", "third", "e").value = True
-    assert sections.selected_index == 2
-    assert sections.titles[2] == "THIRD: not set (changes to apply)"
+    assert shown() == {"third"}
+    assert names()[2] == ("THIRD: not set (changes to apply)", True)
     adapter.control("apply", "third").click()
-    assert sections.selected_index == 2 and sections.titles[2] == "THIRD: e"
-    sections.selected_index = 0
-    adapter.control("toggle", "first", "a").value = True
-    adapter.control("apply", "first").click()
-    assert sections.selected_index == 1
+    assert shown() == {"first"} and names()[2] == ("THIRD: e", False)
 
 
 def test_unchanged_parts_keep_their_widgets():
@@ -453,27 +465,28 @@ def test_a_render_that_fails_is_followed_by_a_whole_new_screen(monkeypatch):
     assert all(x.comm is not None for x in widgets_in(adapter.root))
 
 
-def test_the_message_of_a_column_is_below_the_columns():
-    """The message of a column of buttons, e.g., why an option cannot be chosen, is framed
-    below all the columns, across the card, since a column is narrow."""
+def test_the_message_of_another_group_is_below_the_shown_group():
+    """The message of a field of a group that is not shown, e.g., why a script's choice was
+    refused, is framed below the shown group's fields."""
     a, b = OneOfVar("a", ("x", "y")), OneOfVar("b", ("p", "q"))
     spec = Spec([a, b], [Constraint("x needs p", Implies(a == "x", b == "p"), "x needs p.")],
                 [], [Stage("Pair", ["a", "b"])])
 
-    class Columns(Presentation):
+    class Groups(Presentation):
         def field(self, session, name):
             return FieldSpec(kind=BUTTONS, group=name.upper())
 
-    adapter = Adapter(controller(spec, presentation=Columns()))
+    adapter = Adapter(controller(spec, presentation=Groups()))
+    adapter.control("show group", "Pair", "B").click()
     adapter.control("pick", "b", "q").click()
-    adapter.control("pick", "a", "x").click()
-    assert adapter.outcome.kind == REFUSED
-    grid = find(card_widget(adapter, "Pair"), "pcp-columns")
-    alert = find(card_widget(adapter, "Pair"), "pcp-alert")
-    assert isinstance(grid, w.GridBox) and alert not in list(widgets_in(grid))
+    adapter.control("show group", "Pair", "B").click()
+    assert adapter.send(Intent.pick("a", "x")).kind == REFUSED
+    panel = find(card_widget(adapter, "Pair"), "pcp-group-panel")
+    alert = find(panel, "pcp-alert")
     assert any("x needs p" in text for text in texts(alert))
-    assert all("pcp-column" in classes(column) and len(column.children) == 1
-               for column in grid.children)
+    assert adapter.control("pick", "b", "q") in list(widgets_in(panel))
+    with pytest.raises(KeyError):
+        adapter.control("pick", "a", "x")
 
 
 def test_the_startup_phases_are_listed_once_started():
@@ -554,11 +567,13 @@ def test_the_style_sheet_is_scoped_and_uses_the_theme():
     variable with a fallback. A question looks like a dialog that came up: centered, raised,
     and with a red top edge if an answer clears choices. An error or a warning looks the
     same, below its field on the left or centered in the card. A tool's panel is a plain
-    section, and a list's title row has a dim line below it."""
+    section, and a list's title row has a dim line below it. A transparent button that has
+    the keyboard focus, over a node or an option's card, shows a ring."""
     s = ".pcp-gui-test"
     sheet = css(s[1:])
     found = rules(sheet)
     assert found and all(selector == s or selector.startswith(s + " ") for selector in found)
+    assert all(name.startswith("pcp-") for name in re.findall(r"@keyframes\s+([\w-]+)", sheet))
     outside = re.sub(r"var\(--jp-[\w-]+,\s*(?:[^()]|\([^()]*\))*\)", "", sheet)
     assert not re.search(r"#[0-9a-fA-F]{3,8}\b|\b(?:rgba?|hsla?)\(", outside)
     prompt, danger = found[f"{s} .pcp-prompt"], found[f"{s} .pcp-prompt-danger"]
@@ -576,6 +591,9 @@ def test_the_style_sheet_is_scoped_and_uses_the_theme():
     assert found[f"{s} .pcp-tool"]["border"].startswith("1px solid var(--jp-border-color1, ")
     assert found[f"{s} .pcp-list-title"]["border-bottom"].startswith(
         "1px solid var(--jp-border-color2, ")
+    for focused in (".pcp-diagram .pcp-node-button:focus-visible",
+                    ".pcp-choice:has(.pcp-cover:focus-visible)"):
+        assert found[f"{s} {focused}"]["outline"].startswith("3px solid var(--jp-")
 
 
 @pytest.mark.parametrize("name", ["adapter", "style"])
@@ -643,3 +661,173 @@ def test_a_path_field_is_a_file_explorer(tmp_path):
     assert chooser.comm is None and chooser.layout.comm is not None
     adapter.control("browse", "folder").value = str(tmp_path / "case3")
     assert adapter.controller.session.configuration["folder"] == str(tmp_path / "case3")
+
+
+def test_a_diagram_shows_one_group_at_a_time_and_leads_to_the_next():
+    """A stage with a diagram shows the fields of one group next to it: at first the first
+    group that needs a value, then the one whose node the user clicks, kept while it keeps its
+    value; once the user gives it a new value, the next group that needs one, a group with an
+    implied value last, since the user still sets it. The options are
+    cards in one column per category; a category whose options are all unavailable is a line
+    of small buttons. The drawing colors each node and link by the category of its value."""
+    from tests.frontend_model import TrioPresentation, trio_spec
+    adapter = Adapter(controller(trio_spec(), presentation=TrioPresentation()))
+
+    def shown():
+        return {key[1] for key, _ in adapter.controls() if key[0] == "pick"}
+
+    assert shown() == {"a"}
+    assert {key for key, _ in adapter.controls() if key[0] == "show group"} == {
+        ("show group", "Trio", g) for g in "ABC"}
+    adapter.control("show group", "Trio", "C").click()
+    assert shown() == {"c"} and adapter.outcome.kind == NONE
+    adapter.control("show group", "Trio", "A").click()
+    adapter.control("pick", "a", "y").click()
+    assert shown() == {"b"}
+    adapter.control("pick", "b", "q").click()
+    # c's only valid value, n, is implied, and the user sets it
+    assert shown() == {"c"}
+    adapter.control("show group", "Trio", "B").click()
+    drawing = find(adapter.root, "pcp-diagram-drawing").value
+    # One lane into the hub for each node with a fake value; c's implied value is not drawn
+    assert drawing.count('class="pcp-link pcp-flow pcp-cat-1"') == 2
+    assert drawing.count('class="pcp-node pcp-node-unset"') == 1
+    adapter.control("show group", "Trio", "A").click()
+    columns = find(adapter.root, "pcp-choice-columns")
+    headers = [x.value for x in widgets_in(columns) if "pcp-choice-header" in classes(x)]
+    assert headers == ['<b title="reads data.">Fake</b>']
+    unavailable = find(adapter.root, "pcp-unavailable-row")
+    assert adapter.control("pick", "a", "x") in list(widgets_in(unavailable))
+    caption = find(adapter.root, "pcp-caption").value
+    assert '<span class="pcp-segment pcp-cat-1">y</span>' in caption
+
+
+def test_a_diagram_places_its_nodes_or_puts_them_on_a_ring():
+    """Nodes without places are on an even ring, the first at the top; a node with a place is
+    there, in shares of the reach, and a place beyond it is refused. A diagram with more
+    categories than the theme shows is refused, not drawn with a category unstyled, and so is
+    a node whose category is not among the categories."""
+    from ProConPy.frontends.ipywidgets import diagram as drawing
+    from ProConPy.frontends.screen import Category, Diagram, Node
+    from ProConPy.frontends.theme import CATEGORY_STRENGTHS
+    from tests.frontend_model import TrioPresentation, trio_spec
+    cx, cy = drawing.CENTER
+    ring = drawing.node_centers([Node(g, g) for g in "ABCD"])
+    assert ring[0] == pytest.approx((cx, cy - drawing.REACH[1]))
+    assert ring[1] == pytest.approx((cx + drawing.REACH[0], cy))
+    placed = drawing.node_centers([Node("A", "A", place=(0.5, -1))])
+    assert placed[0] == pytest.approx((cx + drawing.REACH[0] / 2, cy + drawing.REACH[1]))
+    with pytest.raises(ValueError, match="not within -1 and 1"):
+        drawing.node_centers([Node("A", "A", place=(1.2, 0))])
+
+    class Crowded(TrioPresentation):
+        def categories(self):
+            return self.CATEGORIES + tuple(Category(f"k{i}", f"K{i}")
+                                           for i in range(len(CATEGORY_STRENGTHS)))
+
+    with pytest.raises(ValueError, match="at most"):
+        Adapter(controller(trio_spec(), presentation=Crowded()))
+    with pytest.raises(ValueError, match="not among the categories"):
+        drawing.svg(Diagram("Hub", (Node("A", "A", "x", category="zzz"),)), (), None, "u")
+
+
+def test_the_ids_of_the_arrows_are_safe_for_any_stage_name():
+    """A stage's name may hold a space, e.g., "Two words", which would break the references
+    to the arrows of its diagram, so the ids of the arrows hold letters, digits, "_" and "-"
+    only, and each link's arrow is one of the markers."""
+    from tests.frontend_model import TrioPresentation, trio_spec
+    adapter = Adapter(controller(trio_spec("Two words"), presentation=TrioPresentation()))
+    adapter.control("pick", "a", "y").click()
+    drawing = find(adapter.root, "pcp-diagram-drawing").value
+    ids = set(re.findall(r'<marker id="([^"]*)"', drawing))
+    used = set(re.findall(r'marker-end="url\(#([^)]*)\)"', drawing))
+    assert used and used <= ids
+    assert all(re.fullmatch(r"[A-Za-z0-9_-]+", i) for i in ids)
+
+
+def test_a_diagram_needs_a_node_for_the_shown_group():
+    """A diagram without a node for the group its card shows is refused when the screen is
+    built, with the stage and the group named."""
+    import dataclasses
+
+    from tests.frontend_model import TrioPresentation, trio_spec
+
+    class Partial(TrioPresentation):
+        def diagram(self, session, stage):
+            whole = super().diagram(session, stage)
+            return dataclasses.replace(whole, nodes=whole.nodes[1:])
+
+    with pytest.raises(ValueError, match="diagram of 'Trio' has no node for the group 'A'"):
+        Adapter(controller(trio_spec(), presentation=Partial()))
+
+
+def test_the_options_without_a_category_come_first_under_their_heading():
+    """The options without a category, e.g., "any" of a filter, are wide cards above the
+    columns of the categories, under the field's others_label."""
+    import dataclasses
+
+    from tests.frontend_model import TrioPresentation, trio_spec
+
+    class Wild(TrioPresentation):
+        def option_categories(self, session, name):
+            return {k: v for k, v in self.KINDS.items() if k != "y"}
+
+        def field(self, session, name):
+            return dataclasses.replace(super().field(session, name), others_label="Wild")
+
+    adapter = Adapter(controller(trio_spec(), presentation=Wild()))
+    others = find(adapter.root, "pcp-choice-others")
+    inside = list(widgets_in(others))
+    assert [x.value for x in inside if "pcp-choice-header" in classes(x)] == ["<b>Wild</b>"]
+    assert adapter.control("pick", "a", "y") in inside
+    columns = find(adapter.root, "pcp-choice-columns")
+    assert adapter.control("pick", "a", "y") not in list(widgets_in(columns))
+    parent = next(x for x in widgets_in(adapter.root)
+                  if isinstance(x, w.Box) and others in x.children)
+    assert parent.children.index(others) < parent.children.index(columns)
+
+
+def test_the_option_ticked_last_has_the_finalize_button():
+    """Next to a diagram, the option of a checkbox list ticked last of those still ticked has
+    the button that applies all the ticks, with their number; the button moves with the next
+    tick, and back once that one is unticked. Ticks that conflict disable it, with the reason
+    under that option's line."""
+    from z3 import And, Not
+
+    from ProConPy.frontends.screen import Diagram, Node
+    from ProConPy.kernel.spec import Has
+    s = SomeOfVar("s", ("a", "b", "c"))
+    spec = Spec([s], [Constraint("not a with c", Not(And(Has(s, "a"), Has(s, "c"))),
+                                 "Not a with c.")], [], [Stage("S", ["s"])])
+
+    class OneGroup(Presentation):
+        def field(self, session, name):
+            return FieldSpec(kind=CHECKBOX_LIST, label="options", group="G")
+
+        def diagram(self, session, stage):
+            return Diagram("Hub", (Node("G", "Group"),))
+
+    adapter = Adapter(controller(spec, presentation=OneGroup()))
+
+    def line_of(text):
+        """Return the line of an option."""
+        box = adapter.control("toggle", "s", text)
+        return next(x for x in widgets_in(adapter.root)
+                    if "pcp-check-line" in classes(x) and box in list(widgets_in(x)))
+
+    adapter.control("toggle", "s", "a").value = True
+    finalize = adapter.control("apply", "s")
+    assert finalize.description == "Finalize selection (1)" and not finalize.disabled
+    assert finalize in list(widgets_in(line_of("a")))
+    adapter.control("toggle", "s", "c").value = True
+    finalize = adapter.control("apply", "s")
+    assert finalize.disabled and finalize in list(widgets_in(line_of("c")))
+    assert any("Not a with c" in t for t in texts(line_of("c")))
+    adapter.control("toggle", "s", "a").value = False
+    finalize = adapter.control("apply", "s")
+    assert finalize in list(widgets_in(line_of("c"))) and not finalize.disabled
+    adapter.control("toggle", "s", "b").value = True
+    adapter.control("toggle", "s", "b").value = False
+    assert adapter.control("apply", "s") in list(widgets_in(line_of("c")))
+    adapter.control("apply", "s").click()
+    assert adapter.controller.session.configuration["s"] == frozenset({"c"})

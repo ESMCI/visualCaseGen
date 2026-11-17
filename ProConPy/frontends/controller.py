@@ -12,6 +12,10 @@ The intents are:
  - explain(name, option): ask why an option is not valid.
  - button(stage, name): a button of a stage card or of its question: apply_defaults, revert,
    reopen, back, confirm, continue, change_confirmed, cancel or start_over.
+ - preset(stage, name): start the active stage from a preset (see Presentation.presets): clear
+   its choices and pick the preset's values in order.
+ - show_group(stage, group): show the fields of a group in an open card whose fields all have
+   groups (see StageCard.group).
  - run_tool(stage, action) and cancel_tool(stage): the buttons of a tool's panel.
  - show(view) and log_level(level): show the stages ("main") or the help with the log ("help"
    or "log"), and choose the least severe level the log shows.
@@ -22,9 +26,10 @@ The controller keeps what belongs to the frontend and not to the session, for as
 applies. The messages of an intent, the stage whose question it refused and a change it holds
 last until the next intent. The user's own choices, e.g., a search text, last until the user
 changes them; the ticks of a checkbox list are dropped once its value changes or its card
-folds. The tools' runs last until their stage is reopened or the user starts over. What the
-views and the presentation compute, e.g., validities and the reasons the user asked for, is
-kept until the session changes, so a search or a page computes no validity.
+folds. The group the user chose to show stays shown while its values stay as they were, or
+while no group needs a value. The tools' runs last until their stage is reopened or the user
+starts over. What the views and the presentation compute, e.g., validities and the reasons the
+user asked for, is kept until the session changes, so a search or a page computes no validity.
 
 The controller is the one place that catches exceptions: one in an intent becomes the message
 of the stage card, with the traceback in the log, and the next intent works as before. A tool
@@ -60,7 +65,7 @@ from ProConPy.kernel.session import INVALID, NOT_A_VALUE, UNDECIDED, Result
 from ProConPy.kernel.spec import Choice, NumericVar, SomeOfVar, SpecError, Stage, When, stages
 from ProConPy.kernel.views import describe
 
-from .screen import (BUTTONS, CHECKBOX_LIST, DROPDOWN, MATRIX, NUMBER, OPTION_TABLE, PAGE, TEXT,
+from .screen import (CHECKBOX_LIST, DROPDOWN, MATRIX, NUMBER, OPTION_TABLE, PAGE, TEXT,
                      Apply, Button, Field, Message, OptionRow, OverviewEntry, Presentation,
                      Prompt, Screen, StageCard, StatusLine, ToolPanel, cell_name, default_kind,
                      hides_unavailable, matches)
@@ -126,6 +131,14 @@ class Intent:
     @classmethod
     def button(cls, stage, name):
         return cls("button", stage=stage, name=name)
+
+    @classmethod
+    def preset(cls, stage, name):
+        return cls("preset", stage=stage, name=name)
+
+    @classmethod
+    def show_group(cls, stage, group):
+        return cls("show_group", stage=stage, name=group)
 
     @classmethod
     def run_tool(cls, stage, action):
@@ -199,11 +212,14 @@ class Controller:
         self._refused, self._just_closed, self._held = None, (), None
         # The frontend's own choices, which last across intents: the view, the search texts,
         # the lists shown in full, the lists that show their unavailable options, the ticks
-        # of checkbox lists by name, as (ticked options, value, stage), the finished stage the
-        # user returned to, whose card is open, or None, and the notice that names the implied
-        # values of the stages just closed, shown in that card, or None
+        # of checkbox lists by name, as (ticked options, value, stage), and the texts of the
+        # options ticked, in the order ticked, the group the user chose to show by stage, as
+        # (group, its values then), the finished stage the user returned to, whose card is
+        # open, or None, and the notice that names the implied values of the stages just
+        # closed, shown in that card, or None
         self._view = "main"
         self._search, self._all, self._unavailable, self._drafts = {}, set(), set(), {}
+        self._ticks, self._groups = {}, {}
         self._viewing, self._notice = None, None
         # The tools' runs: the current or last run by stage, the stages whose finished run
         # was applied, the stages that a successful run confirmed, until they are reopened,
@@ -449,6 +465,8 @@ class Controller:
         draft = self._draft(name)
         draft = draft - {option} if option in draft else draft | {option}
         self._drafts[name] = (draft, view.value, view.stage)
+        order = [t for t in self._ticks.get(name, ()) if t != intent.text]
+        self._ticks[name] = order + [intent.text] if option in draft else order
         return Outcome(NONE)
 
     def _do_apply(self, intent):
@@ -507,6 +525,61 @@ class Controller:
         if name in ("apply_defaults", "revert"):
             return self._result(getattr(view, name)(), stage=stage)
         return Outcome(REFUSED, f"Stage {stage!r} has no button {name!r}.")
+
+    def _do_preset(self, intent):
+        """Start the active stage from a preset: clear its choices, then pick the preset's
+        values in order, up to the first that is refused."""
+        stage = intent.stage
+        if stage != self.session.active or self._viewing is not None:
+            return Outcome(REFUSED, f"{self._title(stage)} is not the current step.")
+        preset = next((p for p in self.presentation.presets(self.session, stage)
+                       if p.name == intent.name), None)
+        if preset is None:
+            return Outcome(REFUSED, f"{self._title(stage)} has no preset {intent.name!r}.")
+        if any(n in self.session.choices for n in self.session.stage_views[stage].variables):
+            outcome = self._result(self.session.stage_views[stage].revert(), stage=stage)
+            if outcome.kind != ACCEPTED:
+                return outcome
+        for name, text in preset.values:
+            outcome = self._do_pick(Intent.pick(name, text))
+            if outcome.kind not in (ACCEPTED, NONE):
+                return outcome
+        return Outcome(ACCEPTED, f"Started from {preset.label}.")
+
+    def _do_show_group(self, intent):
+        """Show the fields of a group in an open card, until its values change while another
+        group needs a value (see _shown_group)."""
+        stage, group = intent.stage, intent.name
+        if stage not in (self.session.active, self._viewing):
+            return Outcome(REFUSED, f"{self._title(stage)} is not open.")
+        values = self._group_values(stage, group)
+        if not values:
+            return Outcome(REFUSED, f"{self._title(stage)} has no group {group!r}.")
+        self._groups[stage] = (group, values)
+        return Outcome(NONE)
+
+    def _group_values(self, stage, group):
+        """Return the values of the variables of a stage's group, in order."""
+        names = self.session.stage_views[stage].variables
+        return tuple(self.session.views[n].value for n in names
+                     if self.presentation.field(self.session, n).group == group)
+
+    def _shown_group(self, stage, fields):
+        """Return the group whose fields an open card shows, if its fields all have groups.
+
+        It is the group the user chose last, while its values stay as they were then, or
+        while no group needs a value. Else it is the first group that needs a value, so the
+        user is led from one group to the next: a group needs a value if its fields have
+        none; one without an implied value comes first, and once none is left, one with an
+        implied value, which the user still sets. Without a group that needs a value, it is
+        the first group."""
+        needed = [f.group for f in fields if not f.text and not f.implied] or \
+            [f.group for f in fields if not f.text]
+        chosen = self._groups.get(stage)
+        if chosen is not None and (not needed or self._group_values(stage, chosen[0]) ==
+                                   chosen[1]):
+            return chosen[0]
+        return needed[0] if needed else fields[0].group
 
     def _do_run_tool(self, intent):
         stage, action = intent.stage, intent.name
@@ -687,6 +760,8 @@ class Controller:
         for name, (draft, value, stage) in list(self._drafts.items()):
             if stage not in (active, self._viewing) or self.session.views[name].value != value:
                 del self._drafts[name]
+        self._ticks = {n: t for n, t in self._ticks.items() if n in self._drafts}
+        self._groups = {s: g for s, g in self._groups.items() if s in (active, self._viewing)}
         for stage, run in list(self._runs.items()):
             if run.state == RUNNING and stage != active:
                 run.cancel()
@@ -875,8 +950,17 @@ class Controller:
         fields = tuple(self._field(name) for name in view.variables)
         panel = self._tool_panel(stage, tool) if tool else None
         message, prompt = self._attention(stage, fields, tool, panel)
+        diagram = self._kept(("diagram", stage),
+                             lambda: self.presentation.diagram(session, stage))
+        group = (self._shown_group(stage, fields) if fields and all(f.group for f in fields)
+                 else "")
+        categories = ()
+        if diagram is not None or any(r.category for f in fields for r in f.options):
+            categories = self._kept(("categories",),
+                                    lambda: tuple(self.presentation.categories()))
         card = dict(stage=stage, title=title, description=description, headings=headings,
-                    fields=fields, tool=panel, message=message, prompt=prompt, focus=True)
+                    fields=fields, tool=panel, message=message, prompt=prompt, focus=True,
+                    group=group, diagram=diagram, categories=categories)
         if stage == self._viewing:
             buttons = ()
             if any(n in session.choices for n in view.variables):
@@ -892,12 +976,15 @@ class Controller:
             buttons.append(Button("apply_defaults", "Defaults"))
         if "revert" in view.buttons:
             buttons.append(Button("revert", "Clear", True, "Clear the choices of this stage."))
+        presets = self._kept(("presets", stage),
+                             lambda: tuple(self.presentation.presets(session, stage)))
         progress = ()
         if fields:
             done = sum(1 for f in fields if f.text or f.name in session.configuration)
             implied = sum(1 for f in fields if not f.text and f.implied)
             progress = (done, len(fields), implied)
-        return StageCard(state="active", buttons=tuple(buttons), progress=progress, **card)
+        return StageCard(state="active", buttons=tuple(buttons), progress=progress,
+                         presets=presets, **card)
 
     def _attention(self, stage, fields, tool, panel):
         """Return the message and the prompt of an open card, so that one thing at a time asks
@@ -1025,6 +1112,8 @@ class Controller:
         is_set = isinstance(variable, SomeOfVar)
         draft = self._draft(name) if kind == CHECKBOX_LIST else None
         hidden = self._kept(("hidden", name), lambda: self.presentation.hidden(session, name))
+        categories = self._kept(("option categories", name),
+                                lambda: self.presentation.option_categories(session, name))
         rows = []
         for option in display.options:
             value = option.value
@@ -1034,13 +1123,15 @@ class Controller:
                 continue
             rows.append(OptionRow(text=option.text, description=descriptions.get(value, ""),
                                   valid=option.valid, selected=selected, ticked=ticked,
-                                  reason=self._cache.get(("reason", name, option.text))))
+                                  reason=self._cache.get(("reason", name, option.text)),
+                                  category=categories.get(value, "")))
+        listed = len(rows)
         search = self._search.get(name, "")
         if search and kind in (OPTION_TABLE, CHECKBOX_LIST, DROPDOWN):
             rows = [r for r in rows if matches(f"{r.text} {r.description}", search)]
         # The options that are not valid, of a long list, are hidden until asked for
         # A short list shows its options that are not valid, muted, so it counts none
-        hides = hides_unavailable(kind, len(display.options))
+        hides = hides_unavailable(kind, listed)
         unavailable = sum(1 for r in rows if r.valid is False and not (r.selected or r.ticked)) \
             if hides else 0
         show_unavailable = name in self._unavailable
@@ -1052,19 +1143,12 @@ class Controller:
         implied = ""
         if display.value is None and editable:
             valid = [o for o in display.options if o.valid is True]
-            decided = all(o.valid is not None for o in display.options)
-            if len(valid) == 1 and decided and not is_set and \
-                    kind in (BUTTONS, OPTION_TABLE, DROPDOWN):
-                implied = valid[0].text
-            elif len(valid) == 1 and is_set:
-                # One valid option does not make a set implied, since the set without it may
-                # be valid too: the session decides
+            # The session says whether a value is implied; one valid option is only a sign
+            # of it, e.g., the empty set may be valid too
+            if len(valid) == 1 or isinstance(variable, NumericVar):
                 value = self._kept(("implied", name), lambda: view.implied)
-                implied = view.codec.render(value) if value else ""
-            elif isinstance(variable, NumericVar):
-                value = self._kept(("implied", name), lambda: view.implied)
-                # An implied number in the form of the variable's values, e.g., 360.0
-                if value is not None:
+                if value is not None and isinstance(variable, NumericVar):
+                    # In the form of the variable's values, e.g., 360.0
                     value = float(value) if variable.type == "real" else int(value)
                 implied = view.codec.render(value)
         suggested = ""
@@ -1078,10 +1162,13 @@ class Controller:
             if draft != chosen:
                 result = self._kept(("check", name, draft),
                                     lambda: view.check(draft, reopened=viewed))
+                texts = {str(o) for o in draft}
+                last = next((t for t in reversed(self._ticks.get(name, ())) if t in texts), "")
                 apply = Apply(len(draft), len(draft ^ chosen), bool(result),
-                              "" if result else describe(session, result))
+                              "" if result else describe(session, result), last)
         return Field(name=name, kind=kind, label=spec.label or variable.label or name,
-                     hint=spec.hint, group=spec.group, text=display.text, editable=editable,
+                     hint=spec.hint, group=spec.group, others_label=spec.others_label,
+                     text=display.text, editable=editable,
                      message=self._field_messages.get(name), options=tuple(rows),
                      search=search, total=total, unavailable=unavailable,
                      show_unavailable=show_unavailable, apply=apply, path=spec.path,

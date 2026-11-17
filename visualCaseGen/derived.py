@@ -1,7 +1,8 @@
 """Names and texts that visualCaseGen derives from a session of the CESM spec.
 
 They consist of:
- - the compset long name, e.g., "2000_CAM60_CLM50%SP_CICE%PRES_DOCN%DOM_MOSART_SGLC_SWAV".
+ - the compset long name, e.g., "2000_CAM60_CLM50%SP_CICE%PRES_DOCN%DOM_MOSART_SGLC_SWAV",
+   and a class's options in it, e.g., "%SP".
  - the grid long name, e.g.,
    "a%0.9x1.25_l%0.9x1.25_oi%tx2_3v2_r%r05_g%gris4_w%wgx3v7_z%null_m%tx2_3v2", with the grids
    by CIME's keys: a for the atmosphere, l for the land, oi for the ocean and ice, r for the
@@ -100,13 +101,26 @@ def compset_long_name(session, catalog):
     names = ["INITTIME"] + [f"COMP_{c}_PHYS" for c in CLASSES]
     if any(name not in configuration for name in names):
         return None
-    text = configuration["INITTIME"]
-    for c in CLASSES:
-        text += "_" + physics_text(configuration[f"COMP_{c}_PHYS"])
-        chosen = configuration.get(f"COMP_{c}_OPTION", frozenset())
-        variable = session.spec.variable(f"COMP_{c}_OPTION")
-        text += "".join("%" + o for o in variable.values if o in chosen and o != NONE)
-    return text
+    return "_".join([configuration["INITTIME"]] + [
+        physics_text(configuration[f"COMP_{c}_PHYS"]) + options_text(session, c)
+        for c in CLASSES])
+
+
+def options_text(session, c):
+    """Return the options of class c as in a compset long name: each after "%", in the order
+    of the option variable's values, e.g., "%SP". The option "(none)" adds nothing, and so
+    does an option variable that has no value yet.
+
+    Parameters
+    ----------
+    session : Session
+        A session of the CESM spec.
+    c : str
+        A component class, e.g., "OCN".
+    """
+    chosen = session.configuration.get(f"COMP_{c}_OPTION", frozenset())
+    variable = session.spec.variable(f"COMP_{c}_OPTION")
+    return "".join("%" + o for o in variable.values if o in chosen and o != NONE)
 
 
 def grid_long_name(session, catalog):

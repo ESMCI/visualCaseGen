@@ -18,8 +18,10 @@ frontend shows of a part's numbers, e.g., "2 of 7 set, 4 implied", are parts of 
 A Presentation says how an application shows its variables and stages: the kind of field of
 each variable, its label and hint, the titles and descriptions of the stages, the headings of
 the branches of a Choice, the descriptions of options, the summaries of closed stages and the
-values a frontend computes as defaults. Its defaults come from the spec alone, e.g., a OneOfVar
-with a few values is shown as buttons, so any spec has a GUI.
+values a frontend computes as defaults. It may also give the categories of options, e.g.,
+kinds of models, a diagram of a stage whose fields come in groups, and presets that a stage
+can start from. Its defaults come from the spec alone, e.g., a OneOfVar with a few values is
+shown as buttons, so any spec has a GUI.
 """
 
 from dataclasses import dataclass, field
@@ -52,10 +54,12 @@ class FieldSpec:
     """How an application shows a variable.
 
     It consists of the kind of field (None: from the declaration), the label (None: the
-    variable's label or name), a hint, e.g., the unit, and the group, e.g., the column of a
-    grid of buttons or the tab of a checkbox list. A path field also has what it picks ("new"
-    for a new file or folder, "existing" for an existing file), the folder a file explorer
-    starts in, and a pattern of the file names it shows, e.g., "*.nc".
+    variable's label or name), a hint, e.g., the unit, and the group, e.g., one part of a
+    system: a card whose fields all have groups shows one group at a time. A path field also
+    has what it picks ("new" for a new file or folder, "existing" for an existing file), the
+    folder a file explorer starts in, and a pattern of the file names it shows, e.g., "*.nc".
+    A field whose options have categories (see Presentation.option_categories) shows those
+    without one first, under others_label, e.g., "Wildcard", or without a heading if it is "".
     """
 
     kind: str | None = None
@@ -65,6 +69,7 @@ class FieldSpec:
     path: str | None = None
     folder: str | None = None
     pattern: str | None = None
+    others_label: str = ""
 
 
 class Presentation:
@@ -94,6 +99,26 @@ class Presentation:
     def summary(self, session, stage):
         """Return the summary of a closed stage, or None for the default: its values."""
         return None
+
+    def categories(self):
+        """Return the categories of options (see Category), e.g., kinds of models, in the
+        order in which a frontend tells them apart, e.g., from the strongest color to the
+        weakest. A frontend may tell only a few apart, e.g., three."""
+        return ()
+
+    def option_categories(self, session, name):
+        """Return the name of the category of each option of a variable that has one, by
+        option, e.g., the kind of each model. A frontend may group the options by category."""
+        return {}
+
+    def diagram(self, session, stage):
+        """Return the Diagram of a stage whose fields come in groups, or None to choose the
+        group to show by its name."""
+        return None
+
+    def presets(self, session, stage):
+        """Return the Presets that the active stage offers to start from."""
+        return ()
 
     def suggestions(self, session, stage):
         """Return the values, as text by variable name, that a frontend suggests for a
@@ -152,8 +177,9 @@ def cell_name(name, row, column):
 @dataclass(frozen=True, kw_only=True)
 class OptionRow:
     """An option of a field: its text and description, its validity (True, False, or None if
-    not decided), whether it is the value, whether it is ticked in a checkbox list, and why it
-    is not valid, once the user has asked."""
+    not decided), whether it is the value, whether it is ticked in a checkbox list, why it is
+    not valid, once the user has asked, and its category, e.g., the kind of model it is, or ""
+    (see Presentation.option_categories)."""
 
     text: str
     description: str = ""
@@ -161,6 +187,81 @@ class OptionRow:
     selected: bool = False
     ticked: bool = False
     reason: str | None = None
+    category: str = ""
+
+
+@dataclass(frozen=True)
+class Category:
+    """A category of options, e.g., a kind of model: its name, its label and description,
+    e.g., above a column of its options, and how a node of its category is linked to the hub
+    of a diagram: "both" (two ways), "in" (from the node to the hub) or "none" (see
+    Presentation.categories)."""
+
+    name: str
+    label: str
+    description: str = ""
+    link: str = "both"
+
+
+@dataclass(frozen=True)
+class Node:
+    """A node of a diagram, which stands for the fields of one group. It has two lines: its
+    title, and the text of its value ("" while it has none), the choice that the stage makes.
+    It also has the group, its category ("" without one), a hint, the prompt above the
+    group's fields when they are shown, e.g., "Choose the size:", or "" for the title and the
+    field's label, and its place: (x, y) from the hub's center, x to the right and y up, each
+    from -1 to 1 in shares of the farthest a frontend draws a node, or () for an even ring.
+    A node shows only what the application gives it, i.e., values of the session's
+    configuration, never an implied value that the session has not set."""
+
+    group: str
+    title: str
+    value: str = ""
+    category: str = ""
+    hint: str = ""
+    prompt: str = ""
+    place: tuple = ()
+
+
+@dataclass(frozen=True)
+class Segment:
+    """A part of a diagram's caption: its text, its category ("" without one), and whether it
+    stands for a value that is not chosen yet."""
+
+    text: str
+    category: str = ""
+    unset: bool = False
+
+
+@dataclass(frozen=True)
+class Diagram:
+    """A diagram of a stage whose fields come in groups that all connect through one shared
+    part, the hub, e.g., the parts of a system that exchange data through a central one. Each
+    group is a node around the hub, linked to it as its category says (see Category): both
+    ways, into the hub, or not at all. A stage whose groups do not share such a part has no
+    use for it. The caption, e.g., a name built from the values, is a line of segments under
+    the diagram, after its label; an empty caption is not shown.
+
+    A frontend shows the fields of one group at a time (see StageCard.group), next to the
+    diagram, and the user clicks a node to show its group's."""
+
+    hub: str
+    nodes: tuple
+    hub_detail: str = ""
+    caption_label: str = ""
+    caption: tuple = ()
+
+
+@dataclass(frozen=True)
+class Preset:
+    """A set of values that the user can start a stage from, e.g., the models of a common
+    configuration: its name, its label, a description, and the values, as (variable, option
+    text) pairs, in the order they are set."""
+
+    name: str
+    label: str
+    description: str = ""
+    values: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -177,12 +278,14 @@ class Message:
 class Apply:
     """What Apply would do to a checkbox list whose ticks differ from its value: the number of
     options ticked, the number of options whose tick differs from the value, whether the
-    session accepts the ticked options, and why not."""
+    session accepts the ticked options, why not, and the option that the user ticked last of
+    those still ticked, or "", e.g., for a frontend to put the Apply button next to it."""
 
     ticked: int
     changes: int
     allowed: bool
     reason: str = ""
+    last: str = ""
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -190,11 +293,11 @@ class Field:
     """A field of an open stage card or of a tool's panel.
 
     Its attributes come in groups, by the kinds of fields that use them:
-     - all fields: name, kind, label, hint and group (see FieldSpec); text, the text of the
-       value, or "" without a value; editable, True if the user can change it now; and
-       message, a Message about this field, or None. After a refused change, text is still
-       the value's text, so a widget shows the value again; the message says what was
-       refused.
+     - all fields: name, kind, label, hint, group and others_label (see FieldSpec); text,
+       the text of the value, or "" without a value; editable, True if the user can change
+       it now; and message, a Message about this field, or None. After a refused change,
+       text is still the value's text, so a widget shows the value again; the message says
+       what was refused.
      - lists, i.e., buttons, dropdowns, option tables and checkbox lists: options, the
        OptionRows that the search, the paging and the hiding of unavailable options leave;
        search, the search text; total, the number of options that match the search; and
@@ -208,9 +311,10 @@ class Field:
      - paths: path, folder and pattern (see FieldSpec).
      - matrices: rows and columns, their names, and cells, the text of each cell, by row. A
        cell has a name of its own (see cell_name).
-     - hints: implied, the text of the implied value, or "" (see Controller); and suggested,
-       the text of the value that the application suggests, or "" (see
-       Presentation.suggestions). A field with an implied value has no suggestion.
+     - hints: implied, the text of the value that the session reports as implied
+       (View.implied), or ""; and suggested, the text of the value that the application
+       suggests, or "" (see Presentation.suggestions). A field with an implied value has no
+       suggestion.
     """
 
     name: str
@@ -218,6 +322,7 @@ class Field:
     label: str
     hint: str = ""
     group: str | None = None
+    others_label: str = ""
     text: str = ""
     editable: bool = False
     message: Message | None = None
@@ -312,7 +417,11 @@ class StageCard:
     None, whether the last intent closed it (just_closed), the progress of an active stage
     with variables: (the number set, the number of variables, the number of those unset that
     are implied), or (), with its text, e.g., "2 of 7 set, 4 implied", and whether the card has
-    the focus.
+    the focus. An open card whose fields all have groups shows one group at a time: group is
+    the one to show, and the card may have a diagram of the groups (see Diagram), or None.
+    categories are the categories of options (see Presentation.categories) of an open card
+    whose options or diagram have them, else (). The active stage's card has the presets it
+    can start from (see Preset).
 
     The card with the focus is open, with its fields and tool panel; the others are folded,
     with a summary. The active card has the focus, unless the user returned to a finished
@@ -333,6 +442,10 @@ class StageCard:
     just_closed: bool = False
     progress: tuple = ()
     focus: bool = False
+    group: str = ""
+    diagram: Diagram | None = None
+    categories: tuple = ()
+    presets: tuple = ()
 
     progress_text: str = field(init=False)
 

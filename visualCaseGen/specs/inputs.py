@@ -23,10 +23,11 @@ from types import MappingProxyType
 
 from ProConPy.kernel.spec import BoolVar, ExternalVar, NumericVar, OneOfVar
 from visualCaseGen.specs.cime_catalog import CLASSES
+from visualCaseGen.specs.variables import FILTER_ANY
 
 #: The defaults of variables from the catalogs.
 DEFAULTS = MappingProxyType({
-    **{f"COMP_{c}_FILTER": "any" for c in CLASSES},
+    **{f"COMP_{c}_FILTER": FILTER_ANY for c in CLASSES},
     "ATM_GRID": "0.9x1.25",
     "LND_GRID": "0.9x1.25",
     # The glacier grid that CIME's default-grid rules give a glacier component

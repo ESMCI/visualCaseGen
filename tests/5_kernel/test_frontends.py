@@ -109,8 +109,9 @@ def test_validity_and_reason_on_request():
 
 
 def test_draft_of_a_checkbox_list():
-    """Ticks go to a draft, which can be applied once the session accepts it; applying sets
-    the value and drops the draft."""
+    """Ticks go to a draft, which can be applied once the session accepts it, and which names
+    the option ticked last of those still ticked; applying sets the value and drops the
+    draft."""
     controller = new_controller()
     screen = run(controller, "pick kind custom", "pick physics simple", "toggle extras heat")
     extras = field(screen, "extras")
@@ -118,8 +119,10 @@ def test_draft_of_a_checkbox_list():
     assert extras.apply.ticked == 1 and extras.apply.changes == 1
     assert not extras.apply.allowed and "energy or mass" in extras.apply.reason
     screen = run(controller, "toggle extras mass")
-    assert field(screen, "extras").apply == Apply(2, 2, True)
-    screen = run(controller, "apply extras")
+    assert field(screen, "extras").apply == Apply(2, 2, True, last="mass")
+    screen = run(controller, "toggle extras mass")
+    assert field(screen, "extras").apply.last == "heat"
+    screen = run(controller, "toggle extras mass", "apply extras")
     assert card(screen, "Extras").summary == "heat+mass"
     assert controller.session.configuration["extras"] == frozenset({"heat", "mass"})
 
@@ -852,3 +855,54 @@ LAYER = ("controller", "log", "screen", "startup", "text", "theme", "tools")
 def test_the_layer_keeps_no_module_or_class_state(name):
     """No module of the layer and no class in it holds a value that can change."""
     assert changing_state(f"ProConPy.frontends.{name}") == []
+
+
+def test_a_preset_clears_the_stage_and_picks_its_values():
+    """A preset of the active stage clears its choices and picks the preset's values in
+    order; a refused value stops it, with the values before it set. A preset of a stage that
+    is not the current step is refused."""
+    from tests.frontend_model import TrioPresentation, trio_spec
+    controller = new_controller(trio_spec(), presentation=TrioPresentation())
+    assert [p.name for p in focus(controller.screen()).presets] == ["live", "clash"]
+    run(controller, "pick a y", "pick b q")
+    assert do(controller, "preset Trio live")[1].kind == ACCEPTED
+    assert controller.session.configuration == {"a": "x", "b": "p", "c": "m"}
+    run(controller, "button Trio revert")
+    outcome = do(controller, "preset Trio clash")[1]
+    assert outcome.kind == REFUSED and "x needs p" in outcome.message
+    assert controller.session.configuration == {"a": "x"}
+    assert do(controller, "preset Elsewhere live")[1].kind == REFUSED
+
+
+def test_a_card_of_groups_shows_one_group_and_leads_to_the_next():
+    """A card whose fields all have groups shows one group: at first the first group that
+    needs a value; then the group the user chose, while its values stay as they were; once
+    they change, the next group that needs a value, one with an implied value last, since the
+    user still sets it. A group that the card does not have is refused."""
+    from tests.frontend_model import TrioPresentation, trio_spec
+    controller = new_controller(trio_spec(), presentation=TrioPresentation())
+    assert focus(controller.screen()).group == "A"
+    screen, outcome = controller.handle(Intent.show_group("Trio", "C"))
+    assert outcome.kind == NONE and focus(screen).group == "C"
+    run(controller, "group Trio A", "pick a y")
+    assert focus(controller.screen()).group == "B"
+    run(controller, "pick b q")
+    # c's only valid value, n, is implied, and the user sets it
+    assert focus(controller.screen()).group == "C"
+    assert do(controller, "group Trio D")[1].kind == REFUSED
+
+
+def test_a_node_shows_only_the_configuration():
+    """A node of a diagram shows only what the presentation gives it from the configuration:
+    a group whose value is implied but not set has no value in its node, while its field says
+    that the value is implied, as the session reports it."""
+    from tests.frontend_model import TrioPresentation, trio_spec
+    controller = new_controller(trio_spec(), presentation=TrioPresentation())
+    run(controller, "pick b q")
+    screen = controller.screen()
+    nodes = {n.group: n for n in focus(screen).diagram.nodes}
+    assert (nodes["B"].value, nodes["B"].category) == ("q", "fake")
+    assert nodes["C"].value == "" and nodes["A"].value == ""
+    assert field(screen, "c").implied == "n" and field(screen, "a").implied == "y"
+    assert controller.session.views["c"].implied == "n"
+    assert "┃ Start from: [All live] [A clash]" in render(controller.screen())

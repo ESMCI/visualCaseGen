@@ -52,7 +52,7 @@ TEXTS = {"pcp-number": ("10", "60", "30", "360", "160", "0", "-5", "abc", ""),
 #: not listed has the weight 1.
 WEIGHTS = {"pick": 6, "toggle": 3, "apply": 4, "set": 3, "use": 3, "suggest": 3,
            "browse": 2, "run": 2, "search": 0.3, "page": 0.3, "unavailable": 0.3, "show": 0.2,
-           "level": 0.1, "sections": 0.5, "cancel": 0.5, "button confirm": 4,
+           "level": 0.1, "cancel": 0.5, "button confirm": 4,
            "button continue": 4, "button change_confirmed": 2, "button cancel": 1.5,
            "button reopen": 1.5, "button revert": 0.5, "button start_over": 0.3}
 
@@ -169,9 +169,6 @@ class Walk:
         if isinstance(widget, (w.Dropdown, w.ToggleButtons)):
             value = rng.choice(list(widget.options))
             return f"choose {key} {value!r}", lambda: setattr(widget, "value", value)
-        if isinstance(widget, w.Accordion):
-            index = rng.randrange(len(widget.children) or 1)
-            return f"open section {index}", lambda: setattr(widget, "selected_index", index)
         if isinstance(widget, w.Text):
             if key[0] == "search":
                 text = rng.choice(("", "JRA", "B1850", "x"))
@@ -247,12 +244,20 @@ class Walk:
                 self.fail(f"the open card is of {focused[0].stage}, which is "
                           f"{focused[0].state}, while {session.active} is active")
             if session.active is not None and not self.running():
-                # Any action of a tool counts, also one that takes minutes, and so does the
-                # click that returns to the active stage from a finished one
+                # Any action of a tool counts, also one that takes minutes, and so do the
+                # click that returns to the active stage from a finished one, a click on the
+                # node of a group without a value that still has a possible option, which shows
+                # that option, and the search box of a list that its kept search empties, which
+                # the user clears
                 enabled = [k for k, x in self.adapter.controls()
                            if not getattr(x, "disabled", False)]
                 back = ("button", session.active, "reopen")
+                fields = focused[0].fields
+                unset = {(focused[0].stage, f.group) for f in fields
+                         if not f.text and any(r.valid is not False for r in f.options)}
+                emptied = {("search", f.name) for f in fields if f.search and not f.options}
                 if not any(kind(k, session.configuration) in FORWARD or k == back
+                           or (k[0] == "show group" and k[1:] in unset) or k in emptied
                            for k in enabled):
                     self.fail(f"nothing moves on from {session.active}: "
                               f"{sorted({kind(k, session.configuration) for k in enabled})}")

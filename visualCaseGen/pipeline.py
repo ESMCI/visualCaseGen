@@ -53,7 +53,7 @@ def pipeline(variables):
     ])
     custom_compset = When(v["COMPSET_MODE"] == "Custom", [
         Stage("TimePeriod", ["INITTIME"]),
-        Stage("Components", each("")),
+        Stage("Components", each(""), SKIP),
         Stage("ComponentPhysics", each("_PHYS"), SKIP),
         Stage("ComponentOptions", each("_OPTION"), SKIP),
     ])
@@ -164,11 +164,8 @@ DESCRIPTIONS = MappingProxyType({
         "developers. The former options is useful for testing and development. The latter "
         "option is recommended for production runs."),
     "ModelsToInclude": (
-        "Before choosing a compset, you have the option to apply filters to the list of "
-        "compsets by indicating the models you are interested in. This is useful when you are "
-        "only interested in compsets that include a specific model or set of models. If you "
-        "are interested in all compsets, you can click *any* buttons for all component "
-        "classes. "),
+        "Narrow the list of compsets by the models they include: for each component class, "
+        "choose a model, or any. Defaults chooses any for every class."),
     "StandardCompset": (
         "Please select from the below list of compsets, where each compset is denoted by an "
         "alias followed by the initialization time and brief descriptions of the models "
@@ -183,21 +180,15 @@ DESCRIPTIONS = MappingProxyType({
         "conditions. HIST is appropriate for transient runs, e.g., for simulations from 1850 "
         "through 2015."),
     "Components": (
-        "To build a custom component set, select models from each component class. Models "
-        "beginning with the letter d (e.g., datm) are data models. Models beginning with the "
-        "letter s, (e.g., sice) are stub models (placeholders that have no impact). Others are "
-        "fully active models."),
+        "Choose one model for each of CESM's seven component classes. To choose for another "
+        "class, click its box in the CESM diagram."),
     "ComponentPhysics": (
-        "For each component, select the physics configuration. The physics configuration "
-        "determines the complexity of the model and the computational cost. Refer to "
-        "individual model documentations for more information."),
+        "Choose the physics of each model, which sets its complexity and computational cost. "
+        "A model with one physics needs no choice."),
     "ComponentOptions": (
-        "Component options, which are also known as modifiers, allow users to apply further "
-        "customizations to the model physics. Switch between the tabs to select options for "
-        "each component. The question marks next to the tab titles indicate the components for "
-        "which no options have been selected yet. You have the option to apply more than one "
-        "modifier by switching to multi selection mode, but be aware that visualCaseGen does "
-        "not check for compatibility between multiple modifiers."),
+        "Options, also known as modifiers, customize a model further, e.g., the dataset that "
+        "a data model reads. Tick the options of each model and click Finalize selection; "
+        "(none) means no options."),
     "Grid": (
         "The second major step in the configuration process is to choose a resolution, i.e., a "
         "collection of grids for each active and data model in the compset. You may choose to "

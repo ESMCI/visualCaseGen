@@ -28,7 +28,7 @@ import z3
 from ProConPy.kernel.spec import Constraint, Has, In, OneOfVar, Table
 from visualCaseGen.specs.catalog import blank_wins, first_holding, resolved, search
 from visualCaseGen.specs.cime_catalog import CLASSES, NULL, physics_text
-from visualCaseGen.specs.variables import GRID_VARIABLES, NEW, NONE
+from visualCaseGen.specs.variables import FILTER_ANY, FILTER_NONE, GRID_VARIABLES, NEW, NONE
 
 
 def same_value(x, y):
@@ -205,15 +205,15 @@ def _t3(b):
         for f in model_filter.values:
             for s in catalog.compsets:
                 # "none" keeps the compsets with a stub or dead model of the class
-                if f == "none":
+                if f == FILTER_NONE:
                     keep = "S" + c in s.lname or "X" + c in s.lname
                 else:
-                    keep = f != "any" and f.upper() in s.lname
+                    keep = f != FILTER_ANY and f.upper() in s.lname
                 if keep:
                     rows.append((f, s.alias))
         tables.append(Table(f"{c} filter", (model_filter.name, "COMPSET_ALIAS"), rows,
                             guard=z3.And(standard, v["SUPPORT_LEVEL"] == "All",
-                                         model_filter != "any"), provenance=source))
+                                         model_filter != FILTER_ANY), provenance=source))
     aliases = set(v["GRID"].values)
     rows = [(s.alias, g) for s in catalog.compsets for g in catalog.supported_grids[s.alias]
             if g in aliases]

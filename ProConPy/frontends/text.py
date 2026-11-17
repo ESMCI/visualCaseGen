@@ -7,7 +7,8 @@ option that is not valid, and (x?) one the solver did not decide. Tests and scri
 read screens without a toolkit, e.g., print("\\n".join(render(screen))).
 
 A line of text names an intent and its arguments, as in a shell, e.g., set cores 4, pick
-mode simple, button Physics reopen, run Build run, search preset "p1 p2".
+mode simple, button Physics reopen, run Build run, search preset "p1 p2", preset Physics
+fast, group Trio A.
 """
 
 import shlex
@@ -26,7 +27,8 @@ WORDS = MappingProxyType({
     "page": ("page", 1, 1), "unavailable": ("unavailable", 1, 1),
     "explain": ("explain", 2, 2), "button": ("button", 2, 2), "run": ("run_tool", 2, 2),
     "cancel": ("cancel_tool", 1, 1), "confirm": ("button", 1, 1, "confirm"),
-    "show": ("show", 1, 1), "level": ("log_level", 1, 1)})
+    "show": ("show", 1, 1), "level": ("log_level", 1, 1), "preset": ("preset", 2, 2),
+    "group": ("show_group", 2, 2)})
 
 
 def parse(line):
@@ -134,6 +136,13 @@ def _card(card):
         lines = [f"┃ {title}{progress}  {_buttons(card.buttons)}".rstrip()]
         if card.description:
             lines.append(f"┃ {card.description}")
+        if card.presets:
+            lines.append("┃ Start from: " + " ".join(f"[{p.label}]" for p in card.presets))
+        if card.group:
+            lines.append(f"┃ Shown group: {card.group}")
+        if card.diagram is not None and card.diagram.caption:
+            caption = "".join(segment.text for segment in card.diagram.caption)
+            lines.append(f"┃ {card.diagram.caption_label}: {caption}")
         for field in card.fields:
             lines.extend(f"┃ {line}" for line in _field(field))
         if card.tool is not None:

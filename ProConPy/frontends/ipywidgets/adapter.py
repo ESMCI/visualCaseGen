@@ -38,6 +38,11 @@ empty space below it. So a script then scrolls the notebook, smoothly, until the
 focus is at the top, if its top is out of view. The script runs in a hidden output, as the one
 that opens documents; a notebook that runs no scripts does not scroll.
 
+A card whose fields all have groups shows the fields of one group (StageCard.group), e.g.,
+those of one part of a system, next to what chooses the group: the card's diagram (see
+screen.Diagram), an SVG drawing (see diagram.py) under a transparent button per node, or else
+a row of the groups' names. A click on a node or a name sends show_group.
+
 The adapter keeps no value: a widget shows its part, and one event of a widget sends one
 intent. Building widgets sends nothing, since the adapter ignores events while it builds. A
 file explorer keeps the folder it shows; what the user picks in it is sent as an intent.
@@ -59,8 +64,9 @@ from IPython.display import Javascript
 from ..controller import Intent
 from ..log import LEVELS, as_text
 from ..screen import (BUTTONS, CHECKBOX_LIST, DROPDOWN, MATRIX, NUMBER, OPTION_TABLE, PAGE,
-                      PATH, STEP_TITLES, cell_name)
-from ..theme import MARKS
+                      PATH, STEP_TITLES, Message, cell_name)
+from ..theme import CATEGORY_STRENGTHS, MARKS
+from . import diagram as drawing
 from .style import css
 
 #: The longest summary an overview entry's tooltip shows, in characters.
@@ -130,12 +136,6 @@ def _links(text):
 def _plural(count, word):
     """Return a count with a word, e.g., "2 changes"."""
     return f"{count} {word}{'' if count == 1 else 's'}"
-
-
-def _column(field):
-    """Return True if a field is a column of buttons, e.g., of the component matrix, whose
-    message is shown below all the columns since a column is narrow."""
-    return bool(field.group) and field.kind == BUTTONS
 
 
 def _shown(widget):
@@ -573,7 +573,14 @@ class Adapter:
         body = []
         if card.description:
             body.append(self._html(card.description, "pcp-description", name="description"))
-        body.append(self._fields(card.fields))
+        if len(card.categories) > len(CATEGORY_STRENGTHS):
+            raise ValueError(f"The card of {card.stage!r} has {len(card.categories)} "
+                             f"categories; the theme shows at most "
+                             f"{len(CATEGORY_STRENGTHS)} (theme.CATEGORY_STRENGTHS).")
+        if card.group:
+            body.append(self._groups(card))
+        else:
+            body.append(self._fields(card.fields, card.categories))
         if card.tool is not None:
             body.append(self._tool(card.stage, card.tool))
         if card.message is not None:
@@ -607,37 +614,11 @@ class Adapter:
                             ("button", stage, button.name), *classes, role,
                             enabled=button.enabled, hint=button.hint)
 
-    def _fields(self, fields):
-        widgets = [self._part(("field", f.name), f, self._field) for f in fields]
-        if fields and all(_column(f) for f in fields):
-            # One column per group, all of one width, and the columns' messages below them
-            grid = self._make(w.GridBox, ("pcp-columns",), name="columns", layout=dict(
-                grid_template_columns=f"repeat({len(fields)}, minmax(0, 1fr))"),
-                children=tuple(widgets))
-            messages = [self._message(f.message, ("message", f.name)) for f in fields
-                        if f.message is not None]
-            return self._box(w.VBox, [grid] + messages, name="fields")
-        if fields and all(f.group and f.kind == CHECKBOX_LIST for f in fields):
-            return self._sections(fields, widgets)
-        return self._box(w.VBox, widgets, name="fields")
-
-    def _sections(self, fields, widgets):
-        """Return checkbox lists as the sections of an accordion, one per group, titled by
-        the group and the value, e.g., "ATM: JRA" or "LND: not set", and "changes to apply"
-        while the ticks differ from the value. The user opens any section. The adapter opens
-        the first section without a value when that changes, e.g., once the open one is
-        applied, and else leaves the section the user opened."""
-        titles = tuple(f"{f.group}: {f.text or 'not set'}"
-                       + (" (changes to apply)" if f.apply is not None else "") for f in fields)
-        sections = self._make(w.Accordion, (), key=("sections",), children=tuple(widgets),
-                              titles=titles)
-        unset = [i for i, f in enumerate(fields) if not f.text]
-        first = unset[0] if unset else None
-        if getattr(sections, "_pcp_first", -1) != first:
-            sections._pcp_first = first
-            if first is not None:
-                sections.selected_index = first
-        return sections
+    def _fields(self, fields, categories=(), label=True):
+        """Return fields, one below the other, each a part."""
+        return self._box(w.VBox, [self._part(("field", f.name), (f, categories, label),
+                                             lambda p: self._field(*p)) for f in fields],
+                         name="fields")
 
     def _message(self, message, name="message", card=False):
         """Return a message: an error or a warning in a box that looks like the questions,
@@ -660,14 +641,176 @@ class Adapter:
                           children=(self._pre(details, name=f"{name} text"),),
                           titles=("Details for an issue report",), selected_index=None)
 
+    # Groups
+
+    def _groups(self, card):
+        """Return the fields of a card whose fields all have groups: those of the group shown
+        (card.group), below the node's prompt, and the messages of the other groups and the
+        stage's presets below them; next to them, what chooses the group. That is the card's
+        diagram, with its caption below it, the two side by side, or one above the other in a
+        narrow notebook; or else a row of the groups' names above the fields."""
+        fields = [f for f in card.fields if f.group == card.group]
+        panel, label = [], True
+        if card.diagram is not None:
+            node = next((n for n in card.diagram.nodes if n.group == card.group), None)
+            if node is None:
+                raise ValueError(f"The diagram of {card.stage!r} has no node for the group "
+                                 f"{card.group!r}.")
+            panel.append(self._html(node.prompt or node.title, "pcp-group-heading",
+                                    name="heading"))
+            # Below the prompt, the label of the group's one field would only repeat it
+            label = not node.prompt or len(fields) > 1
+        panel.append(self._fields(fields, card.categories, label))
+        # A message of another group, e.g., a refusal, is shown below the panel
+        panel += [self._message(f.message, ("message", f.name)) for f in card.fields
+                  if f.group != card.group and f.message is not None]
+        if card.presets:
+            panel.append(self._html("Or start from:", "pcp-desc", "pcp-presets-label",
+                                    name="presets label"))
+            panel.append(self._box(w.HBox, [
+                self._button(p.label, Intent.preset(card.stage, p.name),
+                             ("preset", card.stage, p.name), "pcp-preset", hint=p.description)
+                for p in card.presets], "pcp-presets", name="presets"))
+        panel = self._box(w.VBox, panel, "pcp-group-panel", name="group panel")
+        if card.diagram is None:
+            return self._box(w.VBox, [self._group_names(card), panel], name="groups")
+        index = {c.name: i for i, c in enumerate(card.categories)}
+        side = [self._diagram(card.stage, card.diagram, card.categories, card.group)]
+        if card.diagram.caption:
+            side.append(self._caption(card.diagram, index))
+        return self._box(w.HBox, [
+            self._box(w.VBox, side, "pcp-diagram-side", name="diagram side"), panel],
+            "pcp-diagram-view", name="groups")
+
+    def _group_names(self, card):
+        """Return a row with a button per group of a card that shows the group: its name and
+        values, e.g., "Left: fast" or "Right: not set", and "changes to apply" while the ticks of
+        a checkbox list differ from its value. The shown group's button is selected."""
+        buttons = []
+        for group in dict.fromkeys(f.group for f in card.fields):
+            fields = [f for f in card.fields if f.group == group]
+            text = ", ".join(f.text for f in fields if f.text) or "not set"
+            if any(f.apply is not None for f in fields):
+                text += " (changes to apply)"
+            buttons.append(self._button(
+                f"{group}: {text}", Intent.show_group(card.stage, group),
+                ("show group", card.stage, group), "pcp-option",
+                "pcp-selected" if group == card.group else ""))
+        return self._box(w.HBox, buttons, "pcp-row", "pcp-group-names", name="group names")
+
+    def _diagram(self, stage, diagram, categories, focus):
+        """Return the drawing of a diagram, with a transparent button over each node that
+        shows the node's group."""
+        children = [self._make(w.HTML, ("pcp-diagram-drawing",), name="drawing",
+                               value=drawing.svg(diagram, categories, focus,
+                                                 f"{self.scope}-{stage}"))]
+        for node, (left, top, width, height) in zip(
+                diagram.nodes, drawing.node_boxes(diagram.nodes)):
+            hint = node.hint or f"{node.title}: click to choose."
+            children.append(self._make(
+                w.Button, ("pcp-node-button", "pcp-node-button-focus" if node.group == focus
+                           else ""), "click",
+                lambda _, group=node.group: Intent.show_group(stage, group),
+                key=("show group", stage, node.group), description="", tooltip=hint,
+                layout=dict(left=f"{left:.2f}%", top=f"{top:.2f}%", width=f"{width:.2f}%",
+                            height=f"{height:.2f}%")))
+        return self._box(w.Box, children, "pcp-diagram", name="diagram")
+
+    def _caption(self, diagram, categories):
+        """Return a diagram's caption: its label, then its segments, each in its category's
+        color."""
+        spans = []
+        for segment in diagram.caption:
+            classes = ["pcp-segment"]
+            if segment.category in categories:
+                classes.append(f"pcp-cat-{categories[segment.category]}")
+            if segment.unset:
+                classes.append("pcp-segment-unset")
+            spans.append(f'<span class="{" ".join(classes)}">{html.escape(segment.text)}'
+                         f'</span>')
+        label = (f'<span class="pcp-caption-label">{html.escape(diagram.caption_label)}'
+                 f'</span>' if diagram.caption_label else "")
+        return self._make(w.HTML, ("pcp-caption",), name="caption",
+                          value=f"{label}<span class='pcp-caption-text'>{''.join(spans)}</span>")
+
+    def _choices(self, field, categories, label=True):
+        """Return the options of a field as cards, in one column per category in the order of
+        the categories, with the category's label and description above, below the field's
+        label if label. The options without a category come first, as wide cards above the
+        columns, under the field's others_label if it is not "". A category whose options are
+        all unavailable has no column: its options are a line of small buttons below the
+        columns, which say why when clicked."""
+        columns, unavailable = [], []
+        for i, category in enumerate(categories):
+            rows = [r for r in field.options if r.category == category.name]
+            if not rows:
+                continue
+            if all(r.valid is False and not r.selected for r in rows):
+                unavailable += rows
+                continue
+            cards = [self._choice(field, row, i) for row in rows]
+            header = self._make(w.HTML, ("pcp-choice-header", f"pcp-cat-{i}"),
+                                name=("category", category.name),
+                                value=f'<b title="{html.escape(category.description)}">'
+                                      f'{html.escape(category.label)}</b>')
+            columns.append(self._box(w.VBox, [header] + cards, "pcp-choice-column",
+                                     name=("column", category.name)))
+        children = [self._label(field)] if label else []
+        others = [r for r in field.options if r.category not in {c.name for c in categories}]
+        if others:
+            header = ([self._make(w.HTML, ("pcp-choice-header",), name=("category", ""),
+                                  value=f"<b>{html.escape(field.others_label)}</b>")]
+                      if field.others_label else [])
+            children.append(self._box(w.VBox, header + [self._choice(field, row, None)
+                                                        for row in others],
+                                      "pcp-choice-column", "pcp-choice-others",
+                                      name=("column", "")))
+        if columns:
+            children.append(self._make(
+                w.GridBox, ("pcp-choice-columns",), name="columns",
+                layout=dict(grid_template_columns=f"repeat({len(columns)}, minmax(0, 1fr))"),
+                children=tuple(columns)))
+        if unavailable:
+            children.append(self._box(w.HBox, [
+                self._html("Not available with the earlier choices:", "pcp-desc",
+                           name="unavailable note")]
+                + [self._option(field, row) for row in unavailable],
+                "pcp-row", "pcp-unavailable-row", name="unavailable"))
+        return self._box(w.VBox, children, name="choices")
+
+    def _choice(self, field, row, index):
+        """Return an option as a card: its text and description, in its category's color,
+        with a transparent button over it that picks the option."""
+        state = ("pcp-selected" if row.selected else "pcp-invalid" if row.valid is False
+                 else "pcp-undecided" if row.valid is None else "")
+        hint = row.reason or row.description or ""
+        if row.valid is False and not row.reason:
+            hint = (hint + " (not available: click to see why)").strip()
+        text = f"<div class='pcp-choice-name'>{html.escape(row.text)}</div>"
+        if row.description:
+            text += f"<div class='pcp-choice-desc'>{html.escape(row.description)}</div>"
+        return self._box(w.Box, [
+            self._make(w.HTML, (), name=("choice text", row.text), value=text),
+            self._button("", Intent.pick(field.name, row.text), ("pick", field.name, row.text),
+                         "pcp-cover", enabled=field.editable, hint=hint)],
+            "pcp-choice", state, f"pcp-cat-{index}" if index is not None else "",
+            name=("choice", row.text))
+
     # Fields
 
-    def _field(self, field):
-        if field.kind == BUTTONS:
-            body = self._buttons_field(field)
+    def _field(self, field, categories=(), label=True):
+        """Return a field, with its label if label, and a note of its implied value and its
+        message below it. A field of buttons whose options have categories is cards in one
+        column per category (see _choices)."""
+        if field.kind == BUTTONS and categories and any(r.category for r in field.options):
+            body = self._choices(field, categories, label)
+        elif field.kind == BUTTONS:
+            body = self._buttons_field(field, label)
         elif field.kind == DROPDOWN:
             body = self._dropdown_field(field)
-        elif field.kind in (OPTION_TABLE, CHECKBOX_LIST):
+        elif field.kind == CHECKBOX_LIST:
+            body = self._checks(field, label)
+        elif field.kind == OPTION_TABLE:
             body = self._list_field(field)
         elif field.kind == MATRIX:
             body = self._matrix_field(field)
@@ -676,14 +819,12 @@ class Adapter:
         else:
             body = self._text_field(field)
         children = [body]
-        if field.implied and field.kind in (BUTTONS, OPTION_TABLE, CHECKBOX_LIST) and \
-                not _column(field):
+        if field.implied and field.kind in (BUTTONS, OPTION_TABLE, CHECKBOX_LIST):
             children.append(self._html(f"Only {field.implied} is available.", "pcp-implied",
                                        name="implied"))
-        if field.message is not None and not _column(field):
+        if field.message is not None:
             children.append(self._message(field.message))
-        return self._box(w.VBox, children, "pcp-field", "pcp-column" if _column(field) else "",
-                         name="field")
+        return self._box(w.VBox, children, "pcp-field", name="field")
 
     def _label(self, field):
         """Return the label of a field."""
@@ -705,15 +846,10 @@ class Adapter:
         return self._button(f"Use {value}", Intent.set(field.name, value), (key, field.name),
                             "pcp-implied", enabled=field.editable, hint=hint)
 
-    def _buttons_field(self, field):
+    def _buttons_field(self, field, label=True):
         options = [self._option(field, row) for row in field.options]
-        if _column(field):
-            # A column of the component matrix: its group above its buttons
-            return self._box(w.VBox, [self._html(field.group, "pcp-column-title",
-                                                 name="label")] + options, name="body")
-        return self._box(w.HBox, [self._label(field),
-                                  self._box(w.HBox, options, name="options")],
-                         "pcp-row", name="body")
+        return self._box(w.HBox, ([self._label(field)] if label else [])
+                         + [self._box(w.HBox, options, name="options")], "pcp-row", name="body")
 
     def _dropdown_field(self, field):
         options = tuple(row.text for row in field.options)
@@ -729,63 +865,120 @@ class Adapter:
         return self._box(w.HBox, children, "pcp-row", name="body")
 
     def _list_field(self, field):
-        """Return a list of options: the label, the value if there is one, and what the list
+        """Return a table of options: the label, the value if there is one, and what the list
         leaves out, on one line, above a dim line; a search box for a long list; then the
-        options."""
+        options, each with its description."""
         title = [self._label(field)]
         if field.text:
             title.append(self._html(field.text, "pcp-value", name="value"))
-        if field.counts:
-            # Only when options are left out
-            title.append(self._html(field.counts, "pcp-desc", name="counts"))
-        if field.unavailable:
-            label = ("Hide unavailable" if field.show_unavailable else
-                     f"Show {field.unavailable} unavailable")
-            title.append(self._button(label, Intent.unavailable(field.name),
-                                      ("unavailable", field.name), "pcp-link",
-                                      hint="Unavailable options are excluded by the earlier "
-                                           "choices; click one to see why."))
-        children = [self._box(w.HBox, title, "pcp-row", "pcp-list-tools", "pcp-list-title",
-                              name="row")]
+        children = [self._box(w.HBox, title + self._list_tools(field), "pcp-row",
+                              "pcp-list-tools", "pcp-list-title", name="row")]
         if field.search or field.total > PAGE:
-            children.append(self._box(w.HBox, [self._text(
-                field.name, field.search, 'Search; "quoted words" must all occur',
-                ("pcp-search",), lambda text: Intent.search(field.name, text),
-                ("search", field.name), continuous=True)], "pcp-list-tools", name="tools"))
+            children.append(self._box(w.HBox, [self._search(field)], "pcp-list-tools",
+                                      name="tools"))
         cells = []
         for row in field.options:
-            if field.kind == CHECKBOX_LIST:
-                cells.append(self._make(
-                    w.Checkbox, ("pcp-check", "pcp-invalid" if row.valid is False else ""),
-                    "value", lambda _, text=row.text: Intent.toggle(field.name, text),
-                    key=("toggle", field.name, row.text), value=row.ticked,
-                    description=row.text, indent=False, disabled=not field.editable,
-                    tooltip=row.reason or row.description))
-            else:
-                cells.append(self._option(field, row))
+            cells.append(self._option(field, row))
             cells.append(self._html(row.description, "pcp-desc", name=("description", row.text)))
         children.append(self._box(w.GridBox, cells, "pcp-table", name="table"))
-        shown = len(field.options)
-        if shown < field.total or field.total > PAGE:
-            label = f"Show all {field.total}" if shown < field.total else "Show fewer"
-            children.append(self._button(label, Intent.page(field.name), ("page", field.name),
-                                         "pcp-link"))
-        if field.apply is not None:
+        children += self._page(field)
+        return self._box(w.VBox, children, name="body")
+
+    def _checks(self, field, label=True):
+        """Return a checkbox list: its label and value if label, a search box for a long list,
+        then one option per line, its description below it, and what the list leaves out.
+
+        While the ticks differ from the value, an option that is ticked has a button on its
+        line, "Finalize selection (N)", which applies all the ticks: the option the user
+        ticked last of those still ticked (Apply.last), else the first ticked option. It is
+        where the user looks, and it appears without moving the lines below it. If the ticks
+        cannot be applied, the button is disabled and the reason is below that line. Without
+        a ticked option on the screen, e.g., after a search or once all are unticked, the
+        Finalize question is below the list."""
+        draft = field.apply
+        ticked = [r.text for r in field.options if r.ticked]
+        last = (draft.last if draft is not None and draft.last in ticked else
+                ticked[0] if ticked else None)
+        inline = draft is not None and last is not None
+        children = []
+        if label:
+            title = [self._label(field)]
+            if field.text:
+                title.append(self._html(field.text, "pcp-value", name="value"))
+            children.append(self._box(w.HBox, title, "pcp-row", "pcp-list-title", name="title"))
+        if field.search or field.total > PAGE:
+            children.append(self._search(field))
+        for row in field.options:
+            check = self._make(
+                w.Checkbox, ("pcp-check", "pcp-invalid" if row.valid is False else ""),
+                "value", lambda _, text=row.text: Intent.toggle(field.name, text),
+                key=("toggle", field.name, row.text), value=row.ticked, description=row.text,
+                indent=False, disabled=not field.editable,
+                tooltip=row.reason or row.description)
+            line = [check]
+            if inline and row.text == last:
+                line = [self._box(w.HBox, [check, self._button(
+                    f"Finalize selection ({draft.ticked})", Intent.apply(field.name),
+                    ("apply", field.name), "pcp-button-safe" if draft.allowed else "",
+                    "pcp-finalize", enabled=draft.allowed,
+                    hint=draft.reason or "Use the ticked options.")],
+                    "pcp-row", name=("finalize line", row.text))]
+            if row.description:
+                line.append(self._html(row.description, "pcp-desc", "pcp-check-desc",
+                                       name=("description", row.text)))
+            if inline and row.text == last and not draft.allowed:
+                line.append(self._message(Message("error", draft.reason), "finalize reason"))
+            children.append(self._box(w.VBox, line, "pcp-check-line", name=("line", row.text)))
+        tools = self._list_tools(field) + self._page(field)
+        if tools:
+            # Below the options, which come first
+            children.append(self._box(w.HBox, tools, "pcp-list-tools", name="row"))
+        if draft is not None and not inline:
             children.append(self._apply(field))
         return self._box(w.VBox, children, name="body")
 
+    def _list_tools(self, field):
+        """Return what a list leaves out, if it leaves some out: the counts, and the button
+        that shows or hides the unavailable options."""
+        tools = []
+        if field.counts:
+            tools.append(self._html(field.counts, "pcp-desc", name="counts"))
+        if field.unavailable:
+            label = ("Hide unavailable" if field.show_unavailable else
+                     f"Show {field.unavailable} unavailable")
+            tools.append(self._button(label, Intent.unavailable(field.name),
+                                      ("unavailable", field.name), "pcp-link",
+                                      hint="Unavailable options are excluded by the earlier "
+                                           "choices; click one to see why."))
+        return tools
+
+    def _search(self, field):
+        """Return the search box of a list."""
+        return self._text(field.name, field.search, 'Search; "quoted words" must all occur',
+                          ("pcp-search",), lambda text: Intent.search(field.name, text),
+                          ("search", field.name), continuous=True)
+
+    def _page(self, field):
+        """Return the button that shows all of a long list or a page of it, if it has one."""
+        shown = len(field.options)
+        if shown < field.total or field.total > PAGE:
+            label = f"Show all {field.total}" if shown < field.total else "Show fewer"
+            return [self._button(label, Intent.page(field.name), ("page", field.name),
+                                 "pcp-link")]
+        return []
+
     def _apply(self, field):
         """Return the question of a checkbox list whose ticks differ from its value, framed
-        as the other questions: Apply, green, in a blue frame if the ticks can be applied, and
-        else disabled, with the reason, in a red frame."""
+        as the other questions: Finalize selection, green, in a blue frame if the ticks can be
+        applied, and else disabled, with the reason, in a red frame."""
         apply = field.apply
-        button = self._button(f"Apply ({_plural(apply.ticked, 'option')})",
+        button = self._button(f"Finalize selection ({apply.ticked})",
                               Intent.apply(field.name), ("apply", field.name),
                               "pcp-button-safe" if apply.allowed else "",
                               enabled=apply.allowed, hint=apply.reason)
         if apply.allowed:
-            return self._question("Click Apply to use the ticked options.", [button], "info",
-                                  "apply")
+            return self._question("Finalize the selection to use the ticked options.", [button],
+                                  "info", "apply")
         return self._question(apply.reason, [button], "danger", "apply")
 
     def _text_field(self, field):

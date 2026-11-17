@@ -147,6 +147,15 @@ def has_dropdown(adapter, name):
     return True
 
 
+def show_group(adapter, name):
+    """Show the fields of a variable's group next to its stage's diagram, as a user does by a
+    click on the group's node, if the stage has a diagram."""
+    for card in adapter.controller.screen().cards:
+        field = next((f for f in card.fields if f.name == name), None)
+        if field is not None and field.group and card.diagram is not None:
+            adapter.control("show group", card.stage, field.group).click()
+
+
 def show_unavailable(adapter, intent):
     """Show the unavailable options of a long list when the option of an intent is not shown,
     as a user who wants it does."""
@@ -178,10 +187,13 @@ def run_widgets(adapter, lines):
 def act_on_widgets(adapter, line):
     """Do a line of a scenario through the widgets, as a user does: a click on a button, a
     choice in a dropdown, a tick of a box, a value entered into a field; an option of a long
-    list that is not shown is shown first with "Show unavailable". A refused line may name an
-    option that has no button or is not listed, or an Apply button that is disabled."""
+    list that is not shown is shown first with "Show unavailable", and the fields of a group
+    in a diagram with a click on the group's node. A refused line may name an option that has
+    no button or is not listed, or an Apply button that is disabled."""
     refused = line.startswith("!")
     intent = parse(line.lstrip("!"))
+    if intent.kind in ("pick", "toggle", "apply", "set"):
+        show_group(adapter, intent.name)
     if intent.kind in ("pick", "toggle"):
         show_unavailable(adapter, intent)
     try:
@@ -243,6 +255,55 @@ def test_repeating_a_scenario_takes_no_longer(cesm):
         assert shortest is None or elapsed < 2.0 * shortest, (elapsed, shortest)
         shortest = elapsed if shortest is None else min(shortest, elapsed)
         run_text(controller, ("button ComponentSet revert", "= stage ComponentSet"))
+
+
+def test_the_compset_diagram_and_its_presets_come_from_the_catalog(cesm):
+    """The stages of a custom compset show a diagram with one node per class, whose models
+    are named only if they are models of CIME's catalog. A preset of the components picks the
+    models of its compset, and the presets are offered again once the stage is cleared."""
+    from visualCaseGen.presentation import MODEL_NAMES, PLACES
+    models = {m for c in cesm.catalog.models.values() for m in c}
+    assert set(MODEL_NAMES) <= models
+    controller = cesm.controller(tools=False)
+    run_text(controller, ("pick COMPSET_MODE Custom", "pick INITTIME 2000"))
+    card = next(c for c in controller.screen().cards if c.focus)
+    assert sorted(PLACES) == sorted(CLASSES)
+    assert [n.group for n in card.diagram.nodes] == list(PLACES)
+    assert all(n.place for n in card.diagram.nodes)
+    assert not any(n.value for n in card.diagram.nodes) and card.presets
+    compsets = {s.alias: s for s in cesm.catalog.compsets}
+    for preset in card.presets:
+        run_text(controller, (f"preset Components {preset.name}",))
+        components = compsets[preset.name].components
+        assert all(controller.session.configuration[f"COMP_{c}"] == components[c][0]
+                   for c in CLASSES), preset.name
+        run_text(controller, ("button Components reopen", "button Components revert"))
+        if controller.session.active != "Components":
+            # The question that asks before clearing the later stages
+            run_text(controller, ("button Components change_confirmed",))
+        assert next(c for c in controller.screen().cards if c.focus).presets
+
+
+def test_the_options_list_hides_no_option_the_spec_allows(cesm):
+    """The options of a physics that the spec allows, e.g., DLND's LCPL, which only compsets
+    use, are never hidden from its options list. The allowed options come from the spec's
+    option tables, so the test does not repeat the catalog lists that hidden uses."""
+    from types import SimpleNamespace
+
+    from visualCaseGen.presentation import CesmPresentation
+    presentation = CesmPresentation(cesm.catalog)
+    for c in CLASSES:
+        prefix, allowed = f"{c} option ", {}
+        for table in cesm.spec.tables:
+            if table.name.startswith(prefix):
+                for (physics,) in table.rows:
+                    allowed.setdefault(physics, set()).add(table.name[len(prefix):])
+        for model in cesm.catalog.models[c]:
+            for physics in cesm.catalog.physics[model]:
+                session = SimpleNamespace(spec=cesm.spec, configuration={
+                    f"COMP_{c}": model, f"COMP_{c}_PHYS": physics})
+                hidden = presentation.hidden(session, f"COMP_{c}_OPTION")
+                assert not hidden & allowed.get(physics, set()), (physics, hidden)
 
 
 def prompt(controller, stage):
