@@ -464,17 +464,26 @@ class Session:
         """
         return self.engine.valid(self.assumptions(name), name, value)
 
-    def validities(self, names):
+    def validities(self, names, drafts=None):
         """Return, for each variable, which of its options are valid. See Engine.validities.
 
         Parameters
         ----------
         names : sequence of str
             Variables of kind OneOfVar, SomeOfVar or BoolVar.
+        drafts : mapping of str to frozenset, optional
+            For some SomeOfVars, the subset to judge their options against in place of their
+            values, e.g., the options that a user has ticked but not applied: an option is
+            valid if it can be in the subset while the other options stay in or out as the
+            draft has them.
         """
+        drafts = drafts or {}
         result = {}
         for name in names:
-            result.update(self.engine.validities(self.assumptions(name), [name]))
+            assumed = self.assumptions(name)
+            if name in drafts:
+                assumed[name] = drafts[name]
+            result.update(self.engine.validities(assumed, [name]))
         return result
 
     def implied(self, names):
@@ -491,7 +500,7 @@ class Session:
             result.update(self.engine.implied(self.assumptions(name), [name]))
         return result
 
-    def explain(self, name, value):
+    def explain(self, name, value, draft=None):
         """Return why a variable cannot take a value, or None. See Engine.explain.
 
         Parameters
@@ -500,8 +509,14 @@ class Session:
             The name of the variable.
         value : str, int, float, bool or frozenset
             The value, as in the spec. For a SomeOfVar, a whole subset or one of its values.
+        draft : frozenset, optional
+            For a SomeOfVar, the subset to judge one of its values against in place of its
+            value, e.g., the options that a user has ticked but not applied (see validities).
         """
-        return self.engine.explain(self.assumptions(name), name, value)
+        assumed = self.assumptions(name)
+        if draft is not None:
+            assumed[name] = draft
+        return self.engine.explain(assumed, name, value)
 
     # Transitions: helpers
 
@@ -898,13 +913,19 @@ def _value_problem(variable, value):
 
 
 def _shown(variable, value):
-    """Return a value as a message shows it: its repr, except that a set of a SomeOfVar lists
-    its elements in the order of the variable's values, then any others. So the text does not
-    depend on the order in which a frozenset keeps its elements."""
+    """Return a value as a message shows it after "cannot be": its repr, except for a set of a
+    SomeOfVar, which is shown in words, e.g., "empty", "'a' alone" or "'a', 'c' and 'd'
+    together". Its elements are in the order of the variable's values, then any others, so the
+    text does not depend on the order in which a frozenset keeps its elements."""
     if isinstance(variable, SomeOfVar) and isinstance(value, frozenset):
         known = [v for v in variable.values if v in value]
         others = sorted((v for v in value if v not in variable.values), key=repr)
-        return "{" + ", ".join(repr(v) for v in known + others) + "}"
+        texts = [repr(v) for v in known + others]
+        if not texts:
+            return "empty"
+        if len(texts) == 1:
+            return f"{texts[0]} alone"
+        return f"{', '.join(texts[:-1])} and {texts[-1]} together"
     return repr(value)
 
 

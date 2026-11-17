@@ -38,8 +38,9 @@ its values, and then changes the value. The stages after it lose their values. T
 stage stays active until the user's choices in it change or the user confirms it.
 
 A SomeOfVar is edited as a draft, i.e., the options that the user has ticked but not applied.
-The draft belongs to the frontend. The validity of an option (can it be among the chosen
-values?) guides the draft, check(draft) says whether the draft can be applied and why not, and
+The draft belongs to the frontend. The validity of an option guides the draft: can the option
+be among the chosen values, with the other options in or out as the draft has them (see
+display(draft))? check(draft) says whether the draft can be applied and why not, and
 apply(draft) assigns the whole set at once. A frontend drops a draft when the variable's value
 changes, or when its stage is no longer active.
 
@@ -372,15 +373,18 @@ class View(_Observed):
             return None
         return self.session.implied([self.name]).get(self.name)
 
-    def explain(self, option):
+    def explain(self, option, draft=None):
         """Return why the variable cannot take a value, or None. See Session.explain.
 
         Parameters
         ----------
         option : str, int, float, bool or frozenset
             The value, as in the spec. For a SomeOfVar, a whole set or one of its values.
+        draft : frozenset, optional
+            For a SomeOfVar, the options that a frontend has ticked but not applied, which
+            the explanation then assumes, as display(draft) does for the validities.
         """
-        return self.session.explain(self.name, option)
+        return self.session.explain(self.name, option, draft)
 
     # Changes from a frontend
 
@@ -451,12 +455,20 @@ class View(_Observed):
             return Result(False, NOT_A_VALUE, str(error))
         return self.apply(value)
 
-    def display(self):
-        """Return what the view shows now (see Display)."""
+    def display(self, draft=None):
+        """Return what the view shows now (see Display).
+
+        Parameters
+        ----------
+        draft : frozenset, optional
+            For a SomeOfVar, the options that a frontend has ticked but not applied. The
+            validities of the options are then those of the draft (see Session.validities).
+        """
         status = self.status
         options = ()
         if status in ("active", "closed") and self.options:
-            validities = self.validities
+            validities = (self.validities if draft is None else
+                          self.session.validities([self.name], {self.name: draft})[self.name])
             options = tuple(Option(o, str(o), validities[o]) for o in self.options)
         value = self.value
         return Display(self.name, self.variable.label, self.stage, status, status == "skipped",
@@ -535,7 +547,7 @@ class StageView(_Observed):
         return StageDisplay(self.name, status, status == "skipped", self.buttons)
 
 
-def describe(session, result):
+def describe(session, result, assumed=None):
     """Return the text that a frontend shows for a result.
 
     The text is the result's message. For a value that is invalid, it also says what excludes
@@ -550,6 +562,9 @@ def describe(session, result):
         The session that gave the result.
     result : Result
         The result of a transition, or of View.check.
+    assumed : mapping of str to value, optional
+        The values that the explanation assumed in place of the configuration's, e.g., the
+        options ticked but not applied (see VariableView.explain); they are named instead.
     """
     explanation = result.explanation
     if explanation is None:
@@ -566,8 +581,10 @@ def describe(session, result):
             parts.append(f"the bounds of {name}")
         else:
             parts.append(f"the values of {name}")
+    assumed = assumed or {}
     for name in sorted(explanation.variables):
-        text = session.views[name].codec.render(session.configuration.get(name))
+        value = assumed[name] if name in assumed else session.configuration.get(name)
+        text = session.views[name].codec.render(value)
         parts.append(f"{name} = {text}")
     return f"{result.message} It is excluded by: {'; '.join(parts)}."
 

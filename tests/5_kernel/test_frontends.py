@@ -11,7 +11,7 @@ import threading
 import time
 
 import pytest
-from z3 import Implies, Not
+from z3 import And, Implies, Not, Or
 
 from ProConPy.frontends.controller import ACCEPTED, ERROR, NONE, REFUSED, Controller, Intent
 from ProConPy.frontends.log import Log
@@ -211,6 +211,49 @@ def test_a_set_with_one_valid_option_is_implied_only_if_the_session_says_so(need
     screen = new_controller(spec).screen()
     assert field(screen, "s").implied == ("a" if needs_a else "")
     assert card(screen, "A").progress == (0, 1, 1 if needs_a else 0)
+
+
+def test_the_marks_of_a_set_follow_its_ticks():
+    """The marks of a checkbox list follow the ticks, which the session does not have: once
+    x is applied, y, which excludes x, is crossed out, and with x unticked it is valid again.
+    So does the reason for a mark, which names the ticks, and which an option shows only while
+    the ticks stay. With nothing ticked, Apply is disabled with a hint, since that is a step
+    between two choices; ticks that conflict are refused, with the set in words."""
+    g = SomeOfVar("g", ("none", "x", "y"))
+    spec = Spec([g, OneOfVar("h", ("u", "v"))], [
+        Constraint("none or some", Has(g, "none") == Not(Or(Has(g, "x"), Has(g, "y"))),
+                   "Choose none or at least one option, not both."),
+        Constraint("x or y", Not(And(Has(g, "x"), Has(g, "y"))), "x and y exclude each other.")],
+        [], [Stage("A", ["g", "h"])])
+    controller = new_controller(spec)
+
+    def marks(screen):
+        return {r.text: r.valid for r in field(screen, "g").options}
+
+    assert marks(run(controller, "toggle g x", "apply g")) == {
+        "none": False, "x": True, "y": False}
+    screen = run(controller, "toggle g x")
+    assert marks(screen) == {"none": True, "x": True, "y": True}
+    assert field(screen, "g").apply == Apply(0, 1, False, "Tick at least one option.", "",
+                                             "info")
+    screen = run(controller, "toggle g y")
+    assert marks(screen) == {"none": False, "x": False, "y": True}
+    assert field(screen, "g").apply.allowed
+    reasons = {o: do(controller, f"explain g {o}")[1].message for o in ("x", "none")}
+    assert reasons == {
+        "x": "g cannot be x. It is excluded by: x and y exclude each other; g = y.",
+        "none": "g cannot be none. It is excluded by: Choose none or at least one option, "
+                "not both; g = y."}
+
+    def reason(screen, text):
+        return next(r.reason for r in field(screen, "g").options if r.text == text)
+
+    assert reason(controller.screen(), "x") == reasons["x"]
+    screen = run(controller, "toggle g x")
+    assert reason(screen, "x") is None
+    apply = field(screen, "g").apply
+    assert not apply.allowed and apply.level == "error"
+    assert apply.reason.startswith("g cannot be 'x' and 'y' together.")
 
 
 def test_implied_values_are_shown_before_going_on():

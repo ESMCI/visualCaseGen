@@ -38,9 +38,9 @@ Field(name, kind, label, hint, group, others_label, text, editable, message,   #
       apply,                                                      # checkbox lists
       path, folder, pattern, rows, columns, cells,                # paths, matrices
       implied, suggested)                                         # hints
-Apply(ticked, changes, allowed, reason, last) # what Apply would do to a checkbox list
+Apply(ticked, changes, allowed, reason, last, level) # what Apply would do to a checkbox list
 OptionRow(text, description, valid, selected, ticked, reason, category)
-Diagram(hub, nodes=(Node(group, title, value, category, hint, prompt, place), ...),
+Diagram(hub, nodes=(Node(group, title, value, category, hint, prompt), ...),
         hub_detail, caption_label, caption=(Segment(text, category, unset), ...))
 Category(name, label, description, link)      # Presentation.categories(), in order
 Preset(name, label, description, values)

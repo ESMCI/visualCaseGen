@@ -10,7 +10,7 @@ import warnings
 import weakref
 
 import pytest
-from z3 import Implies, Or
+from z3 import And, Implies, Not, Or
 
 from ProConPy.kernel.engine import Engine
 from ProConPy.kernel.session import INVALID, NOT_A_VALUE, NOT_ACTIVE, NOT_WAITING, UNDECIDED
@@ -88,8 +88,8 @@ def test_some_of_var_takes_only_its_values():
         view.value = {"d"}
     assert view.value == {"b"} and view.check({"d"}).reason == NOT_A_VALUE
     # A message lists a set in the order of the values, whatever order Python keeps it in
-    assert view.check({"c", "a", "d"}).message == ("d cannot be {'a', 'c', 'd'}: 'd' is not one "
-                                                   "of its values.")
+    assert view.check({"c", "a", "d"}).message == (
+        "d cannot be 'a', 'c' and 'd' together: 'd' is not one of its values.")
     assert view.change("c%a") and view.value == {"a", "c"} and view.display().text == "a%c"
     result = view.change("a%d%e")
     assert result.reason == NOT_A_VALUE and "'d', 'e' are not among its values" in result.message
@@ -253,6 +253,34 @@ def test_drafts(rules, refused, applied):
             assert session.stage_views["Output"].reopen()
         assert view.check(draft) and view.apply(draft) and view.value == draft
     assert session.status("Output") == "closed"
+
+
+def test_the_validities_follow_a_draft():
+    """With a draft, an option is valid if it can be in the draft while the other options stay
+    in or out as the draft has them, not as the value has them: once x is applied, y, which
+    excludes x, is crossed out; with x unticked in the draft, y is valid again. A set that
+    check refuses is named in words."""
+    g = SomeOfVar("g", ("none", "x", "y"))
+    session = start(Spec([g], [
+        Constraint("none or some", Has(g, "none") == Not(Or(Has(g, "x"), Has(g, "y"))),
+                   "Choose none or at least one option, not both."),
+        Constraint("x or y", Not(And(Has(g, "x"), Has(g, "y"))), "x and y exclude each other.")],
+        [], [Stage("Glacier", ["g"]), Stage("After", [])]))
+    view = session.views["g"]
+    assert view.apply({"x"})
+
+    def valid(draft=None):
+        return {o.value: o.valid for o in view.display(draft).options}
+
+    assert valid() == {"none": False, "x": True, "y": False}
+    assert valid(frozenset()) == {"none": True, "x": True, "y": True}
+    assert valid(frozenset({"y"})) == {"none": False, "x": False, "y": True}
+    assert view.explain("x", frozenset({"y"})).assertions == {("constraint", "x or y")}
+    assert view.value == {"x"}
+    messages = {draft: view.check(frozenset(draft), reopened=True).message
+                for draft in ((), ("x", "y"), ("none", "x"))}
+    assert messages == {(): "g cannot be empty.", ("x", "y"): "g cannot be 'x' and 'y' together.",
+                        ("none", "x"): "g cannot be 'none' and 'x' together."}
 
 
 # Observers and frontends

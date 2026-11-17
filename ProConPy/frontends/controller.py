@@ -30,6 +30,8 @@ folds. The group the user chose to show stays shown while its values stay as the
 while no group needs a value. The tools' runs last until their stage is reopened or the user
 starts over. What the views and the presentation compute, e.g., validities and the reasons the
 user asked for, is kept until the session changes, so a search or a page computes no validity.
+The validities and reasons of a checkbox list's options follow its ticks (see _pending_ticks),
+so they are kept by ticks too.
 
 The controller is the one place that catches exceptions: one in an intent becomes the message
 of the stage card, with the traceback in the log, and the next intent works as before. A tool
@@ -506,20 +508,22 @@ class Controller:
         option = next((o for o in view.options if str(o) == text), None)
         if option is None:
             return Outcome(REFUSED, f"{name} has no option {text!r}.")
-        valid = dict((o.value, o.valid) for o in self._display(name).options).get(option)
+        ticks = self._pending_ticks(name)
+        valid = dict((o.value, o.valid) for o in self._display(name, ticks).options).get(option)
         if valid is True:
             reason = f"{name} can be {text}."
         else:
-            explanation = view.explain(option)
+            explanation = view.explain(option, ticks)
             if explanation is None:
                 reason = (f"{name} cannot be {text}." if valid is False else
                           f"The solver did not decide whether {name} can be {text}.")
             else:
                 reason = describe(self.session, Result(False, INVALID,
                                                        f"{name} cannot be {text}.",
-                                                       explanation))
-        # The option shows its reason until the session changes
-        self._cache[("reason", name, text)] = reason
+                                                       explanation),
+                                  {name: ticks} if ticks is not None else None)
+        # The option shows its reason until the session or the ticks change
+        self._cache[("reason", name, text, ticks)] = reason
         return Outcome(NONE, reason)
 
     def _do_button(self, intent):
@@ -1104,9 +1108,22 @@ class Controller:
             self._cache[key] = compute()
         return self._cache[key]
 
-    def _display(self, name):
-        """Return the display of a variable, kept until the session changes."""
-        return self._kept(("display", name), self.session.views[name].display)
+    def _display(self, name, ticks=None):
+        """Return the display of a variable, kept until the session changes, with the
+        validities of the ticks of a checkbox list if given (see _pending_ticks)."""
+        return self._kept(("display", name, ticks),
+                          lambda: self.session.views[name].display(ticks))
+
+    def _pending_ticks(self, name):
+        """Return the ticks of a checkbox list if they differ from its value, else None. The
+        session does not have them, so the marks of the options and their reasons are worked
+        out with them (see VariableView.display and explain)."""
+        view = self.session.views[name]
+        kind = self.presentation.field(self.session, name).kind or default_kind(view.variable)
+        if kind != CHECKBOX_LIST or name not in self._drafts:
+            return None
+        draft = self._drafts[name][0]
+        return None if draft == frozenset(view.value or ()) else draft
 
     def _draft(self, name):
         """Return the draft of a checkbox list: the ticked options, or the value."""
@@ -1119,7 +1136,8 @@ class Controller:
         user returned to, whose changes are checked as if it were reopened."""
         session = self.session
         view = session.views[name]
-        display = self._display(name)
+        ticks = self._pending_ticks(name)
+        display = self._display(name, ticks)
         viewed = view.stage is not None and view.stage == self._viewing
         editable = display.editable or viewed
         spec = self.presentation.field(session, name)
@@ -1141,7 +1159,8 @@ class Controller:
                 continue
             rows.append(OptionRow(text=option.text, description=descriptions.get(value, ""),
                                   valid=option.valid, selected=selected, ticked=ticked,
-                                  reason=self._cache.get(("reason", name, option.text)),
+                                  reason=self._cache.get(("reason", name, option.text,
+                                                          ticks)),
                                   category=categories.get(value, "")))
         listed = len(rows)
         search = self._search.get(name, "")
@@ -1182,8 +1201,12 @@ class Controller:
                                     lambda: view.check(draft, reopened=viewed))
                 texts = {str(o) for o in draft}
                 last = next((t for t in reversed(self._ticks.get(name, ())) if t in texts), "")
-                apply = Apply(len(draft), len(draft ^ chosen), bool(result),
-                              "" if result else describe(session, result), last)
+                reason, level = "" if result else describe(session, result), "error"
+                if not result and not draft and result.reason == INVALID:
+                    # No tick is a step between two choices, not a conflict
+                    reason, level = "Tick at least one option.", "info"
+                apply = Apply(len(draft), len(draft ^ chosen), bool(result), reason, last,
+                              level)
         return Field(name=name, kind=kind, label=spec.label or variable.label or name,
                      hint=spec.hint, group=spec.group, others_label=spec.others_label,
                      text=display.text, editable=editable,

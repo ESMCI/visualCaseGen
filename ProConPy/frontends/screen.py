@@ -284,14 +284,17 @@ class Message:
 class Apply:
     """What Apply would do to a checkbox list whose ticks differ from its value: the number of
     options ticked, the number of options whose tick differs from the value, whether the
-    session accepts the ticked options, why not, and the option that the user ticked last of
-    those still ticked, or "", e.g., for a frontend to put the Apply button next to it."""
+    session accepts the ticked options, why not, the option that the user ticked last of
+    those still ticked, or "", e.g., for a frontend to put the Apply button next to it, and
+    the level of the reason as a message: "error" for ticks that conflict, "info" for a hint,
+    e.g., that no option is ticked."""
 
     ticked: int
     changes: int
     allowed: bool
     reason: str = ""
     last: str = ""
+    level: str = "error"
 
 
 @dataclass(frozen=True, kw_only=True)

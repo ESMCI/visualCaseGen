@@ -945,7 +945,7 @@ class Adapter:
                 line.append(self._html(row.description, "pcp-desc", "pcp-check-desc",
                                        name=("description", row.text)))
             if inline and row.text == last and not draft.allowed:
-                line.append(self._message(Message("error", draft.reason), "finalize reason"))
+                line.append(self._message(Message(draft.level, draft.reason), "finalize reason"))
             children.append(self._box(w.VBox, line, "pcp-check-line", name=("line", row.text)))
         tools = self._list_tools(field) + self._page(field)
         if tools:
@@ -988,7 +988,8 @@ class Adapter:
     def _apply(self, field):
         """Return the question of a checkbox list whose ticks differ from its value, framed
         as the other questions: Finalize selection, green, in a blue frame if the ticks can be
-        applied, and else disabled, with the reason, in a red frame."""
+        applied, and else disabled, with the reason, in a red frame for ticks that conflict
+        or a blue one for a hint, e.g., that no option is ticked."""
         apply = field.apply
         button = self._button(f"Finalize selection ({apply.ticked})",
                               Intent.apply(field.name), ("apply", field.name),
@@ -997,7 +998,8 @@ class Adapter:
         if apply.allowed:
             return self._question("Finalize the selection to use the ticked options.", [button],
                                   "info", "apply")
-        return self._question(apply.reason, [button], "danger", "apply")
+        return self._question(apply.reason, [button],
+                              "danger" if apply.level == "error" else "info", "apply")
 
     def _text_field(self, field):
         kind = "pcp-number" if field.kind == NUMBER else "pcp-text"
