@@ -859,19 +859,69 @@ def test_the_layer_keeps_no_module_or_class_state(name):
 
 def test_a_preset_clears_the_stage_and_picks_its_values():
     """A preset of the active stage clears its choices and picks the preset's values in
-    order; a refused value stops it, with the values before it set. A preset of a stage that
-    is not the current step is refused."""
+    order; a refused value stops it, with the values before it set. A preset that closes its
+    stage keeps the card open, asking the user to continue. A preset of a stage that is not
+    the current step is refused."""
     from tests.frontend_model import TrioPresentation, trio_spec
     controller = new_controller(trio_spec(), presentation=TrioPresentation())
     assert [p.name for p in focus(controller.screen()).presets] == ["live", "clash"]
     run(controller, "pick a y", "pick b q")
     assert do(controller, "preset Trio live")[1].kind == ACCEPTED
     assert controller.session.configuration == {"a": "x", "b": "p", "c": "m"}
+    prompt = focus(controller.screen()).prompt
+    assert prompt.text == "Started from All live. Check the values, then continue."
+    assert [b.name for b in prompt.buttons] == ["continue"]
+    prompt = focus(run(controller, "button Trio continue")).prompt
+    assert [b.name for b in prompt.buttons] == ["start_over"]
     run(controller, "button Trio revert")
     outcome = do(controller, "preset Trio clash")[1]
     assert outcome.kind == REFUSED and "x needs p" in outcome.message
     assert controller.session.configuration == {"a": "x"}
     assert do(controller, "preset Elsewhere live")[1].kind == REFUSED
+
+
+def test_an_intent_that_chooses_several_values_keeps_the_card_open():
+    """An intent that closes its stage by choosing several of its values at once, e.g., Apply
+    defaults, keeps the stage's card open until the user continues, so the user sees the
+    values. A pick that closes a stage goes on at once."""
+    spec = Spec([OneOfVar("first", ("x", "y"), default="x"),
+                 OneOfVar("second", ("p", "q"), default="q"), OneOfVar("third", ("m", "n")),
+                 OneOfVar("fourth", ("u", "v"))],
+                [], [], [Stage("A", ["first", "second"]), Stage("B", ["third"]),
+                         Stage("C", ["fourth"])])
+    controller = new_controller(spec)
+    screen = run(controller, "button A apply_defaults")
+    assert controller.session.status("A") == "closed" and focus(screen).stage == "A"
+    assert focus(screen).prompt.text.endswith("Check the values, then continue.")
+    assert focus(run(controller, "button A continue")).stage == "B"
+    screen = run(controller, "pick third m")
+    assert focus(screen).stage == "C" and focus(screen).prompt is None
+
+
+def test_a_diagram_that_leaves_out_a_group_or_category_is_refused():
+    """A diagram is refused when the screen is built, for any frontend, if a group of its
+    stage's fields has no node, whose fields would be out of reach, or if a node's category
+    is not among the categories. A category's link must be one that a frontend draws."""
+    from ProConPy.frontends.screen import Category
+    from tests.frontend_model import TrioPresentation, trio_spec
+
+    class Partial(TrioPresentation):
+        def diagram(self, session, stage):
+            whole = super().diagram(session, stage)
+            return dataclasses.replace(whole, nodes=whole.nodes[1:])
+
+    class Unknown(TrioPresentation):
+        def diagram(self, session, stage):
+            whole = super().diagram(session, stage)
+            node = dataclasses.replace(whole.nodes[0], category="zzz")
+            return dataclasses.replace(whole, nodes=(node,) + whole.nodes[1:])
+
+    with pytest.raises(ValueError, match=r"diagram of 'Trio' has no node for the groups \['A'\]"):
+        new_controller(trio_spec(), presentation=Partial()).screen()
+    with pytest.raises(ValueError, match=r"categories \['zzz'\], which are not among"):
+        new_controller(trio_spec(), presentation=Unknown()).screen()
+    with pytest.raises(ValueError, match="link 'inn'"):
+        Category("live", "Live", link="inn")
 
 
 def test_a_card_of_groups_shows_one_group_and_leads_to_the_next():

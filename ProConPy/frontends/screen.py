@@ -190,27 +190,34 @@ class OptionRow:
     category: str = ""
 
 
+#: The links of a node to the hub of a diagram (see Category.link).
+LINKS = ("both", "in", "none")
+
+
 @dataclass(frozen=True)
 class Category:
     """A category of options, e.g., a kind of model: its name, its label and description,
     e.g., above a column of its options, and how a node of its category is linked to the hub
-    of a diagram: "both" (two ways), "in" (from the node to the hub) or "none" (see
-    Presentation.categories)."""
+    of a diagram, one of LINKS: "both" (two ways), "in" (from the node to the hub) or "none"
+    (see Presentation.categories)."""
 
     name: str
     label: str
     description: str = ""
     link: str = "both"
 
+    def __post_init__(self):
+        if self.link not in LINKS:
+            raise ValueError(f"The link {self.link!r} of category {self.name!r} is not one of "
+                             f"{LINKS}.")
+
 
 @dataclass(frozen=True)
 class Node:
-    """A node of a diagram, which stands for the fields of one group. It has two lines: its
-    title, and the text of its value ("" while it has none), the choice that the stage makes.
-    It also has the group, its category ("" without one), a hint, the prompt above the
-    group's fields when they are shown, e.g., "Choose the size:", or "" for the title and the
-    field's label, and its place: (x, y) from the hub's center, x to the right and y up, each
-    from -1 to 1 in shares of the farthest a frontend draws a node, or () for an even ring.
+    """A node of a diagram, which stands for the fields of one group. It shows its title and
+    the text of its value ("" while it has none), the choice that the stage makes. It also has
+    the group, its category ("" without one), a hint, and the prompt above the group's fields
+    when they are shown, e.g., "Choose the size:", or "" for the title and the field's label.
     A node shows only what the application gives it, i.e., values of the session's
     configuration, never an implied value that the session has not set."""
 
@@ -220,7 +227,6 @@ class Node:
     category: str = ""
     hint: str = ""
     prompt: str = ""
-    place: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -237,10 +243,10 @@ class Segment:
 class Diagram:
     """A diagram of a stage whose fields come in groups that all connect through one shared
     part, the hub, e.g., the parts of a system that exchange data through a central one. Each
-    group is a node around the hub, linked to it as its category says (see Category): both
-    ways, into the hub, or not at all. A stage whose groups do not share such a part has no
-    use for it. The caption, e.g., a name built from the values, is a line of segments under
-    the diagram, after its label; an empty caption is not shown.
+    group is a node, in the order of the nodes, linked to the hub as its category says (see
+    Category): both ways, into the hub, or not at all. A stage whose groups do not share such
+    a part has no use for it. The caption, e.g., a name built from the values, is a line of
+    segments under the diagram, after its label; an empty caption is not shown.
 
     A frontend shows the fields of one group at a time (see StageCard.group), next to the
     diagram, and the user clicks a node to show its group's."""

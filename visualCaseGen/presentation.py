@@ -95,15 +95,6 @@ KINDS = (
     Category("stub", "Stub", "A placeholder that fills the slot and exchanges nothing.",
              "none"))
 
-#: The place of each class's box around the coupler (see screen.Node): x to the right and y up,
-#: in shares of the farthest a box can be. The classes are in the order of the CESM tutorial,
-#: clockwise from the top: the atmosphere above, then the land, its rivers and ice sheets, the
-#: waves, the ocean and its sea ice. Land and sea ice sit lower than on a ring, beside the
-#: atmosphere, and the river and ocean close to the coupler's sides.
-PLACES = MappingProxyType({
-    "ATM": (0.0, 1.0), "LND": (0.833, 0.48), "ROF": (0.878, -0.223), "GLC": (0.487, -0.901),
-    "WAV": (-0.487, -0.901), "OCN": (-0.878, -0.223), "ICE": (-0.833, 0.48)})
-
 #: The title of each component class.
 CLASS_TITLES = MappingProxyType({
     "ATM": "Atmosphere", "LND": "Land", "ICE": "Sea ice", "OCN": "Ocean", "ROF": "River",
@@ -218,16 +209,17 @@ class CesmPresentation(Presentation):
 
     def diagram(self, session, stage):
         """Return the diagram of the compset in the stages of a custom compset: CESM's coupler
-        with one node per component class, in the color of the model's kind. A node's first
-        line is the class with what is chosen for it already, e.g., "Ocean: mom", and its
-        second line the choice of the stage: the model, its physics or its options. The
-        caption is the compset long name so far, once a model is chosen. There is no key of
-        the kinds: the cards of the data models and stubs say what they are."""
+        with one node per component class, in the color of the model's kind. A node's title
+        is the class with what is chosen for it already, e.g., "Ocean: mom", and its value
+        the choice of the stage: the model, its physics or its options. The caption is the
+        compset long name so far, once a model is chosen. There is no key of the kinds: the
+        cards of the data models and stubs say what they are."""
         if stage not in DIAGRAM_STAGES:
             return None
         configuration = session.configuration
         nodes = []
-        for c in PLACES:
+        # The classes are in the order of the compset long name, so the rows read as the name
+        for c in CLASSES:
             model = configuration.get(f"COMP_{c}")
             physics = configuration.get(f"COMP_{c}_PHYS")
             # Once the model is known, its kind colors the node and draws its link
@@ -247,7 +239,7 @@ class CesmPresentation(Presentation):
                      "not chosen")
             nodes.append(Node(c, line, value, kind,
                               hint=f"{title} ({c}): {about}. Click to choose its {what}.",
-                              prompt=f"Choose the {title.lower()} {what}:", place=PLACES[c]))
+                              prompt=f"Choose the {title.lower()} {what}:"))
         if stage == "ModelsToInclude":
             # The filters only narrow the list of standard compsets, so there is no name yet
             return Diagram("CESM", tuple(nodes), "coupler")
@@ -284,7 +276,7 @@ class CesmPresentation(Presentation):
         if kind == "data":
             return f"Data {title}: reads prescribed data and sends it on; it does not evolve."
         if kind == "stub":
-            return f"Stub {title}: a placeholder that exchanges nothing."
+            return f"Stub {title}: an inactive component that serves as a placeholder."
         return MODEL_NAMES.get(model, "")
 
     def _options_text(self, session, c):

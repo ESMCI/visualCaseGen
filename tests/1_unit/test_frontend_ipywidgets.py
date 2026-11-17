@@ -63,10 +63,10 @@ def rules(sheet):
     selectors gives its properties to each, and a later rule adds to the properties of a
     selector, or overrides them. The selectors are in the order of their last rules, the
     order in which a rule wins over an earlier one of the same specificity. The rules in a
-    media query count as rules; the steps of keyframes, which are named, not scoped, do
+    media or container query count as rules; the steps of keyframes, which are named, not scoped, do
     not."""
     sheet = re.sub(r"@keyframes\s+[\w-]+\s*\{(?:[^{}]*\{[^{}]*\})*\s*\}", "", sheet)
-    sheet = re.sub(r"@media[^{]*\{((?:[^{}]*\{[^{}]*\})*)\s*\}", r"\1", sheet)
+    sheet = re.sub(r"@(?:media|container)[^{]*\{((?:[^{}]*\{[^{}]*\})*)\s*\}", r"\1", sheet)
     result = {}
     for selectors, body in re.findall(r"([^{}]+)\{([^{}]*)\}", sheet):
         properties = {}
@@ -591,9 +591,8 @@ def test_the_style_sheet_is_scoped_and_uses_the_theme():
     assert found[f"{s} .pcp-tool"]["border"].startswith("1px solid var(--jp-border-color1, ")
     assert found[f"{s} .pcp-list-title"]["border-bottom"].startswith(
         "1px solid var(--jp-border-color2, ")
-    for focused in (".pcp-diagram .pcp-node-button:focus-visible",
-                    ".pcp-choice:has(.pcp-cover:focus-visible)"):
-        assert found[f"{s} {focused}"]["outline"].startswith("3px solid var(--jp-")
+    focused = found[f"{s} .pcp-covered:has(.pcp-cover:focus-visible)"]
+    assert focused["outline"].startswith("3px solid var(--jp-")
 
 
 @pytest.mark.parametrize("name", ["adapter", "style"])
@@ -669,7 +668,8 @@ def test_a_diagram_shows_one_group_at_a_time_and_leads_to_the_next():
     value; once the user gives it a new value, the next group that needs one, a group with an
     implied value last, since the user still sets it. The options are
     cards in one column per category; a category whose options are all unavailable is a line
-    of small buttons. The drawing colors each node and link by the category of its value."""
+    of small buttons. Each node's row and link have the category of its value, and the row of
+    the shown group is the one joined to the panel."""
     from tests.frontend_model import TrioPresentation, trio_spec
     adapter = Adapter(controller(trio_spec(), presentation=TrioPresentation()))
 
@@ -688,10 +688,14 @@ def test_a_diagram_shows_one_group_at_a_time_and_leads_to_the_next():
     # c's only valid value, n, is implied, and the user sets it
     assert shown() == {"c"}
     adapter.control("show group", "Trio", "B").click()
-    drawing = find(adapter.root, "pcp-diagram-drawing").value
-    # One lane into the hub for each node with a fake value; c's implied value is not drawn
-    assert drawing.count('class="pcp-link pcp-flow pcp-cat-1"') == 2
-    assert drawing.count('class="pcp-node pcp-node-unset"') == 1
+    trunk = list(widgets_in(find(adapter.root, "pcp-trunk")))
+    links = [x.value for x in trunk if "pcp-node-link" in classes(x)]
+    # One arrow into the hub for each node with a fake value; c's implied value is not drawn
+    assert sum('class="pcp-edge-head pcp-cat-1"' in v for v in links) == 2
+    assert len([x for x in trunk if "pcp-node-unset" in classes(x)]) == 1
+    focused = [x for x in trunk if "pcp-node-focus" in classes(x)]
+    assert len(focused) == 1
+    assert adapter.control("show group", "Trio", "B") in list(widgets_in(focused[0]))
     adapter.control("show group", "Trio", "A").click()
     columns = find(adapter.root, "pcp-choice-columns")
     headers = [x.value for x in widgets_in(columns) if "pcp-choice-header" in classes(x)]
@@ -702,23 +706,12 @@ def test_a_diagram_shows_one_group_at_a_time_and_leads_to_the_next():
     assert '<span class="pcp-segment pcp-cat-1">y</span>' in caption
 
 
-def test_a_diagram_places_its_nodes_or_puts_them_on_a_ring():
-    """Nodes without places are on an even ring, the first at the top; a node with a place is
-    there, in shares of the reach, and a place beyond it is refused. A diagram with more
-    categories than the theme shows is refused, not drawn with a category unstyled, and so is
-    a node whose category is not among the categories."""
-    from ProConPy.frontends.ipywidgets import diagram as drawing
-    from ProConPy.frontends.screen import Category, Diagram, Node
+def test_a_card_with_more_categories_than_the_theme_shows_is_refused():
+    """A card with more categories than the theme shows is refused, not drawn with a category
+    unstyled."""
+    from ProConPy.frontends.screen import Category
     from ProConPy.frontends.theme import CATEGORY_STRENGTHS
     from tests.frontend_model import TrioPresentation, trio_spec
-    cx, cy = drawing.CENTER
-    ring = drawing.node_centers([Node(g, g) for g in "ABCD"])
-    assert ring[0] == pytest.approx((cx, cy - drawing.REACH[1]))
-    assert ring[1] == pytest.approx((cx + drawing.REACH[0], cy))
-    placed = drawing.node_centers([Node("A", "A", place=(0.5, -1))])
-    assert placed[0] == pytest.approx((cx + drawing.REACH[0] / 2, cy + drawing.REACH[1]))
-    with pytest.raises(ValueError, match="not within -1 and 1"):
-        drawing.node_centers([Node("A", "A", place=(1.2, 0))])
 
     class Crowded(TrioPresentation):
         def categories(self):
@@ -727,38 +720,6 @@ def test_a_diagram_places_its_nodes_or_puts_them_on_a_ring():
 
     with pytest.raises(ValueError, match="at most"):
         Adapter(controller(trio_spec(), presentation=Crowded()))
-    with pytest.raises(ValueError, match="not among the categories"):
-        drawing.svg(Diagram("Hub", (Node("A", "A", "x", category="zzz"),)), (), None, "u")
-
-
-def test_the_ids_of_the_arrows_are_safe_for_any_stage_name():
-    """A stage's name may hold a space, e.g., "Two words", which would break the references
-    to the arrows of its diagram, so the ids of the arrows hold letters, digits, "_" and "-"
-    only, and each link's arrow is one of the markers."""
-    from tests.frontend_model import TrioPresentation, trio_spec
-    adapter = Adapter(controller(trio_spec("Two words"), presentation=TrioPresentation()))
-    adapter.control("pick", "a", "y").click()
-    drawing = find(adapter.root, "pcp-diagram-drawing").value
-    ids = set(re.findall(r'<marker id="([^"]*)"', drawing))
-    used = set(re.findall(r'marker-end="url\(#([^)]*)\)"', drawing))
-    assert used and used <= ids
-    assert all(re.fullmatch(r"[A-Za-z0-9_-]+", i) for i in ids)
-
-
-def test_a_diagram_needs_a_node_for_the_shown_group():
-    """A diagram without a node for the group its card shows is refused when the screen is
-    built, with the stage and the group named."""
-    import dataclasses
-
-    from tests.frontend_model import TrioPresentation, trio_spec
-
-    class Partial(TrioPresentation):
-        def diagram(self, session, stage):
-            whole = super().diagram(session, stage)
-            return dataclasses.replace(whole, nodes=whole.nodes[1:])
-
-    with pytest.raises(ValueError, match="diagram of 'Trio' has no node for the group 'A'"):
-        Adapter(controller(trio_spec(), presentation=Partial()))
 
 
 def test_the_options_without_a_category_come_first_under_their_heading():

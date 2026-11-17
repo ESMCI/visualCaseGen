@@ -7,7 +7,16 @@ This module and the adapter's layouts are the only places with widths and colors
 """
 
 from ..theme import CATEGORY_STRENGTHS, COLORS, FONT_SIZES, SPACING, WIDTHS
-from .diagram import HEIGHT, TITLE_SIZE, VALUE_SIZE, WIDTH
+
+#: The widths of a diagram's panel and of the panel of fields next to it, in pixels. In a card
+#: narrower than both, the fields' panel goes below the diagram's, and each has its own border.
+DIAGRAM_SIDE_PX, GROUP_PANEL_PX = 300, 340
+#: The radius of the corners of a node's row, and the height of its link to the trunk, in
+#: pixels; the link keeps the shape of its drawing (see diagram.LINK).
+NODE_RADIUS_PX, LINK_HEIGHT_PX = 6, 30
+#: The width of the outline that the row of the shown group and the fields' panel share, in
+#: pixels: the row is a tab of the panel.
+TAB_BORDER_PX = 2
 
 #: The shadow of a dialog, i.e., a question or an alert: JupyterLab's shadow variable, with a
 #: value for a page that does not define it.
@@ -38,9 +47,10 @@ def tint(value, percent):
 def _categories(s):
     """Return the rules that show the categories of a diagram and of its options, by class:
     pcp-cat-<i> for the i-th category, in its strength of the one color of the categories
-    (see theme.CATEGORY_STRENGTHS). A solid node has the text color of a selected option on
-    it; a category without a fill has a light gray one, so that it does not look empty, and
-    links with a dashed gray line. A node that still waits for its value is an outline,
+    (see theme.CATEGORY_STRENGTHS). A node's row has a border in that strength and a light
+    tint of it, an eighth of the strength, so a strong category stands out without a solid
+    block of color. A category without strength is a gray outline with a muted value, and its
+    link is a dashed gray line. A node that still waits for its value is a dashed outline,
     whatever its category. An option that is not available is gray, whatever its category, so
     a weak category's tint does not stand for it."""
     hue = color("category")
@@ -49,21 +59,23 @@ def _categories(s):
         c = f".pcp-cat-{i}"
         # The lines and texts of a weak category are still visible
         line = tint(hue, max(strength, 55))
-        fill = tint(hue, strength) if strength else color('invalid_background')
+        fill = round(strength / 8)
         rules.append(f"""
-{s} .pcp-node{c} rect {{ stroke: {hue}; fill: {fill}; }}
-{s} .pcp-link{c} {{ stroke: {line if strength else color('muted')}; }}
-{s} .pcp-arrow{c} path {{ fill: {line}; }}
+{s} .pcp-node{c} {{ border-color: {line if strength else color('border')};
+  background: {tint(hue, fill) if fill else color('surface')}; }}
+{s} .pcp-node{c}:hover {{ background: {tint(hue, fill + 6)}; }}
+{s} .pcp-edge{c} {{ stroke: {line if strength else color('muted')}; }}
+{s} .pcp-edge-head{c} {{ fill: {line}; }}
 {s} .pcp-segment{c} {{ color: {line if strength else color('muted')}; }}
 {s} .pcp-choice{c} {{ border-left-color: {line if strength else color('border')}; }}
 {s} .pcp-choice{c}:hover {{ background: {tint(hue, 8)}; }}
 {s} .pcp-choice{c}.pcp-selected {{ background: {tint(hue, 20)}; border-color: {hue}; }}""")
-        if strength >= 60:
+        if not strength:
             rules.append(f"""
-{s} .pcp-node{c}:not(.pcp-node-unset) text,
-{s} .pcp-node{c}:not(.pcp-node-unset) .pcp-node-title {{ fill: {color('on_selected')}; }}""")
+{s} .pcp-node{c} .pcp-node-value {{ color: {color('muted')}; font-weight: normal; }}""")
     rules.append(f"""
-{s} .pcp-diagram-svg .pcp-node.pcp-node-unset rect {{ fill: {color('surface')}; }}
+{s} .pcp-node.pcp-node-unset {{ border-style: dashed; border-color: {color('border')};
+  background: {color('surface')}; }}
 {s} .pcp-choice.pcp-invalid {{ border-left-color: {color('border')}; }}""")
     return "".join(rules)
 
@@ -183,46 +195,48 @@ def css(scope):
 {s} .pcp-matrix input {{ width: 100%; }}
 {s} .pcp-group-names {{ flex-wrap: wrap; gap: {px('xs')}; margin-bottom: {px('m')}; }}
 {s} .pcp-group-names .pcp-option {{ margin: 0; }}
-{s} .pcp-diagram-view {{ flex-wrap: wrap; align-items: flex-start; gap: {px('l')}; }}
-{s} .pcp-diagram-side {{ flex: 1 1 420px; min-width: 300px; max-width: 540px; }}
-{s} .pcp-diagram-view > .pcp-group-panel {{ flex: 1 1 340px; min-width: 300px; }}
-{s} .pcp-diagram {{ position: relative; width: 100%; aspect-ratio: {WIDTH} / {HEIGHT};
-  display: block; overflow: visible; }}
-{s} .pcp-diagram-drawing, {s} .pcp-diagram-drawing .widget-html-content {{ width: 100%;
-  margin: 0; line-height: 0; }}
-{s} .pcp-diagram-svg {{ width: 100%; height: auto; display: block; overflow: visible; }}
-{s} .pcp-diagram .pcp-node-button {{ position: absolute; margin: 0; padding: 0;
-  background: transparent; border: none; box-shadow: none; border-radius: 10px;
-  cursor: pointer; }}
-{s} .pcp-diagram .pcp-node-button:hover,
-{s} .pcp-diagram .pcp-node-button:focus-visible {{ outline: 3px solid {color('active')};
-  outline-offset: 2px; }}
-{s} .pcp-hub {{ fill: {color('surface')}; stroke: {color('text')}; stroke-width: 2; }}
-{s} .pcp-hub-title {{ font-weight: bold; font-size: 17px; fill: {color('text')};
-  text-anchor: middle; }}
-{s} .pcp-hub-detail {{ font-size: 11px; fill: {color('muted')}; text-anchor: middle; }}
-{s} .pcp-node rect {{ stroke: {color('border')}; stroke-width: 2; fill: {color('surface')};
-  transition: fill 0.3s, stroke 0.3s; }}
-{s} .pcp-node-unset rect {{ stroke-dasharray: 5 4; }}
-{s} .pcp-diagram-svg .pcp-node rect.pcp-node-ring {{ fill: none; stroke: {color('active')};
-  stroke-width: 3; stroke-dasharray: none; }}
-{s} .pcp-node-unset .pcp-node-ring {{ animation: pcp-pulse 0.9s ease-in-out infinite; }}
-{s} .pcp-node text {{ text-anchor: middle; fill: {color('text')}; }}
-{s} .pcp-node .pcp-node-title {{ font-size: {TITLE_SIZE}px; fill: {color('muted')}; }}
-{s} .pcp-node-value {{ font-size: {VALUE_SIZE}px; font-weight: bold; }}
-{s} .pcp-node-unset .pcp-node-value {{ font-weight: normal; font-style: italic;
-  fill: {color('muted')}; }}
-{s} .pcp-link {{ stroke-width: 2.5; fill: none; }}
-{s} .pcp-link-unset {{ stroke: {color('border')}; stroke-dasharray: 2 4; stroke-width: 2; }}
-{s} .pcp-link-none {{ stroke-dasharray: 6 5; }}
-{s} .pcp-flow {{ stroke-dasharray: 7 5; animation: pcp-flow 2.4s linear infinite; }}
-@keyframes pcp-flow {{ to {{ stroke-dashoffset: -24; }} }}
-@keyframes pcp-pulse {{ 50% {{ stroke-opacity: 0.35; }} }}
-@media (prefers-reduced-motion: reduce) {{
-  {s} .pcp-flow, {s} .pcp-node-ring {{ animation: none; }} }}
-{s} .pcp-caption .widget-html-content {{ display: flex; flex-wrap: wrap; align-items: baseline;
-  gap: {px('m')}; margin-top: {px('s')}; }}
-{s} .pcp-caption-label {{ color: {color('muted')}; }}
+{s} .pcp-diagram-view {{ flex-wrap: wrap; align-items: stretch; container-type: inline-size; }}
+{s} .pcp-diagram-view, {s} .pcp-diagram-side, {s} .pcp-diagram-side .widget-box {{
+  overflow: visible; }}
+{s} .pcp-diagram-side {{ flex: 0 0 {DIAGRAM_SIDE_PX}px; background: {tint(color('text'), 4)};
+  border-radius: {px('m')} 0 0 {px('m')}; padding: {px('m')} 0 {px('m')} {px('m')}; }}
+{s} .pcp-diagram-view > .pcp-group-panel {{ flex: 1 1 {GROUP_PANEL_PX}px; min-width: 300px;
+  background: {color('surface')}; border: {TAB_BORDER_PX}px solid {color('active')};
+  border-radius: {px('m')}; padding: {px('m')} {px('l')}; }}
+{s} .pcp-hub {{ margin: 0 {px('m')} 0 0; border: 1.5px solid {color('text')};
+  border-radius: {px('m')}; background: {color('surface')}; padding: {px('s')} 0; }}
+{s} .pcp-hub .widget-html-content {{ justify-content: center; text-align: center; }}
+{s} .pcp-trunk {{ margin: 0 0 0 18px; border-left: 3px solid {color('text')};
+  padding-top: {px('s')}; gap: {px('s')}; }}
+{s} .pcp-node-row {{ align-items: center; padding-right: {px('m')}; }}
+{s} .pcp-node-link, {s} .pcp-node-link .widget-html-content {{ margin: 0; flex: none;
+  line-height: 0; }}
+{s} .pcp-edge-svg {{ display: block; height: {LINK_HEIGHT_PX}px; width: auto; }}
+{s} .pcp-node {{ flex: 1 1 auto; min-width: 0; margin: 0; border: 1.5px solid;
+  border-radius: {NODE_RADIUS_PX}px; padding: 3px 10px; transition: background 0.2s; }}
+{s} .pcp-node .pcp-covered-text .widget-html-content {{ display: flex; flex-wrap: wrap;
+  justify-content: space-between; align-items: baseline; column-gap: {px('m')}; }}
+{s} .pcp-node-title {{ color: {color('muted')}; font-size: 0.92em; }}
+{s} .pcp-node-value {{ font-family: var(--jp-code-font-family, monospace); font-weight: bold;
+  overflow-wrap: anywhere; }}
+{s} .pcp-node-choose {{ color: {color('active')}; font-style: italic; }}
+{s} .pcp-trunk .pcp-node.pcp-node-focus {{ border: {TAB_BORDER_PX}px solid {color('active')};
+  border-right: none; border-radius: {NODE_RADIUS_PX}px 0 0 {NODE_RADIUS_PX}px;
+  background: {color('surface')};
+  margin-right: calc(-{px('m')} - {TAB_BORDER_PX}px); z-index: 1; }}
+@container (max-width: {DIAGRAM_SIDE_PX + GROUP_PANEL_PX - 1}px) {{
+  {s} .pcp-diagram-side {{ flex-basis: 100%; border-radius: {px('m')}; }}
+  {s} .pcp-diagram-view > .pcp-group-panel {{ margin-top: {px('m')}; }}
+  {s} .pcp-trunk .pcp-node.pcp-node-focus {{ margin-right: 0;
+    border-right: {TAB_BORDER_PX}px solid {color('active')};
+    border-radius: {NODE_RADIUS_PX}px; }} }}
+{s} .pcp-edge {{ stroke-width: 1.5; }}
+{s} .pcp-edge-unset {{ stroke: {color('border')}; stroke-dasharray: 2 3; }}
+{s} .pcp-edge-none {{ stroke-dasharray: 4 3; }}
+{s} .pcp-caption {{ margin: {px('m')} {px('m')} 0 0; }}
+{s} .pcp-caption .widget-html-content {{ display: flex; flex-direction: column;
+  gap: {px('xs')}; }}
+{s} .pcp-caption-label {{ color: {color('muted')}; font-size: 0.85em; }}
 {s} .pcp-caption-text {{ font-family: var(--jp-code-font-family, monospace);
   font-weight: bold; overflow-wrap: anywhere; }}
 {s} .pcp-segment-unset {{ color: {color('upcoming')}; font-weight: normal; }}
@@ -232,7 +246,7 @@ def css(scope):
 {s} .pcp-choice-column {{ gap: {px('s')}; min-width: 0; }}
 {s} .pcp-choice-header .widget-html-content {{ text-transform: uppercase;
   letter-spacing: 0.06em; font-size: 0.85em; }}
-{s} .pcp-choice {{ position: relative; border: 1px solid {color('border')};
+{s} .pcp-choice {{ border: 1px solid {color('border')};
   border-left: 5px solid {color('border')}; border-radius: {px('m')};
   padding: {px('s')} {px('m')}; background: {color('surface')}; min-width: 0;
   transition: background 0.2s; }}
@@ -246,9 +260,11 @@ def css(scope):
 {s} .pcp-choice.pcp-invalid {{ opacity: 0.55; }}
 {s} .pcp-choice.pcp-invalid .pcp-choice-name {{ text-decoration: line-through; }}
 {s} .pcp-choice.pcp-undecided .pcp-choice-name {{ font-style: italic; }}
+{s} .pcp-covered {{ position: relative; }}
+{s} .pcp-covered-text {{ flex: 1 1 auto; min-width: 0; margin: 0; }}
 {s} .pcp-cover {{ position: absolute; top: 0; left: 0; width: 100%; height: 100%; margin: 0;
   padding: 0; opacity: 0; cursor: pointer; }}
-{s} .pcp-choice:has(.pcp-cover:focus-visible) {{ outline: 3px solid {color('active')};
+{s} .pcp-covered:has(.pcp-cover:focus-visible) {{ outline: 3px solid {color('active')};
   outline-offset: 2px; }}
 {s} .pcp-presets-label {{ margin-top: {px('l')}; }}
 {s} .pcp-presets {{ flex-wrap: wrap; gap: {px('s')}; }}

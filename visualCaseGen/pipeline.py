@@ -181,7 +181,7 @@ DESCRIPTIONS = MappingProxyType({
         "through 2015."),
     "Components": (
         "Choose one model for each of CESM's seven component classes. To choose for another "
-        "class, click its box in the CESM diagram."),
+        "class, click its row in the CESM diagram."),
     "ComponentPhysics": (
         "Choose the physics of each model, which sets its complexity and computational cost. "
         "A model with one physics needs no choice."),

@@ -15,7 +15,7 @@ gives the parts and how they fit.
  - `startup.py`: named startup phases, timed and run in order; `log.py`: the log of one GUI.
  - `theme.py`: the design tokens; `text.py`: the text adapter.
  - `ipywidgets/adapter.py` and `ipywidgets/style.py`: the Jupyter adapter and its CSS;
-   `ipywidgets/diagram.py`: the SVG drawing of a diagram.
+   `ipywidgets/diagram.py`: the parts of a diagram as HTML.
 
 visualCaseGen, the kernel GUI only: `presentation.py` (the table of fields, the summaries and
 the suggestions), `configuration.py` (`SessionConfig`, the mapping of decision 1), and
@@ -59,12 +59,15 @@ an `Outcome`: accepted, refused, undecided, error, or none.
 ## Groups and the compset diagram
 A card whose fields all have groups shows one group at a time (`StageCard.group`): the group
 the user chose (`show_group`) while its values stay, or else the next group that needs a value.
-The card's diagram (`Presentation.diagram`) chooses the group by its nodes; without a diagram,
-a row of the groups' names does. Options with categories (`Presentation.categories`) are cards
-in one column per category. visualCaseGen draws Models to Include and the three stages of a
-custom compset as CESM's coupler with the component classes around it, as in the CESM
-tutorial, with the compset long name below. Its categories are the kinds of models: active,
-data and stub. The drawing, its colors and its motion are described in `ipywidgets/diagram.py`.
+The card's diagram (`Presentation.diagram`) chooses the group by its nodes, and the controller
+refuses one that leaves out a group of the fields; without a diagram, a row of the groups'
+names does. Options with categories (`Presentation.categories`) are cards
+in one column per category. The ipywidgets adapter shows the diagram as the hub above a
+trunk with a row per node, in a panel next to the fields' panel; the row of the shown group
+is joined to the fields' panel, as a tab is (see `ipywidgets/diagram.py`). visualCaseGen gives
+Models to Include and the three stages of a custom compset a diagram of CESM's coupler, with
+the component classes in the order of the compset long name, which builds up below it. Its
+categories are the kinds of models: active, data and stub.
 
 ## Field kinds
  - buttons: the modes, OCN_GRID_EXTENT, OCN_CYCLIC_X, OCN_IC_MODE, the Booleans of fsurdat;
@@ -145,8 +148,10 @@ or "Cancel" in a question that names the later stages it clears.
 
 When an action closes stages with implied values, the screen stays on the first such stage,
 with "Your choices imply the remaining values of ..." and a Continue; the session has already
-moved on. Once all stages are closed, the last card offers "Start over" and says that
-returning to an earlier stage makes a new version of the case.
+moved on. An action that closes its stage by choosing several values at once, such as a preset
+("Fully coupled" in Components) or Apply defaults, keeps that stage's card open in the same
+way, with "Check the values, then continue." Once all stages are closed, the last card offers
+"Start over" and says that returning to an earlier stage makes a new version of the case.
 
 ## The ipywidgets adapter
 The adapter builds again only the parts of a screen that changed and reuses their widgets by

@@ -40,8 +40,10 @@ that opens documents; a notebook that runs no scripts does not scroll.
 
 A card whose fields all have groups shows the fields of one group (StageCard.group), e.g.,
 those of one part of a system, next to what chooses the group: the card's diagram (see
-screen.Diagram), an SVG drawing (see diagram.py) under a transparent button per node, or else
-a row of the groups' names. A click on a node or a name sends show_group.
+screen.Diagram), a column of rows on a trunk below the hub (see diagram.py), or else a row of
+the groups' names. A click on a node's row or on a name sends show_group. The diagram and the
+fields are two panels, and the row of the shown group is joined to the fields' panel, as a
+tab is.
 
 The adapter keeps no value: a widget shows its part, and one event of a widget sends one
 intent. Building widgets sends nothing, since the adapter ignores events while it builds. A
@@ -131,6 +133,12 @@ def _links(text):
     """Return escaped text with its web addresses as links."""
     return re.sub(r"(https?://[^\s<]+)", r'<a href="\1" target="_blank">\1</a>',
                   html.escape(text))
+
+
+def _category_classes(categories):
+    """Return the class of each category by name, which gives its color in the style sheet:
+    pcp-cat-<i> for the i-th category."""
+    return {c.name: f"pcp-cat-{i}" for i, c in enumerate(categories)}
 
 
 def _plural(count, word):
@@ -316,6 +324,15 @@ class Adapter:
         """Return a button that sends an intent, named by the intent's key."""
         return self._make(w.Button, classes, "click", lambda _: intent, key=key,
                           description=label, disabled=not enabled, tooltip=hint)
+
+    def _covered(self, text, intent, key, *classes, name, enabled=True, hint=""):
+        """Return a box that shows HTML text, with a transparent button over all of it that
+        sends an intent, so the box can hold more than a button's label, e.g., an option's
+        name and description."""
+        return self._box(w.Box, [
+            self._make(w.HTML, ("pcp-covered-text",), name=(name, "text"), value=text),
+            self._button("", intent, key, "pcp-cover", enabled=enabled, hint=hint)],
+            "pcp-covered", *classes, name=name)
 
     def _text(self, name, text, placeholder, classes, intent=None, key=None, enabled=True,
               continuous=False):
@@ -652,10 +669,7 @@ class Adapter:
         fields = [f for f in card.fields if f.group == card.group]
         panel, label = [], True
         if card.diagram is not None:
-            node = next((n for n in card.diagram.nodes if n.group == card.group), None)
-            if node is None:
-                raise ValueError(f"The diagram of {card.stage!r} has no node for the group "
-                                 f"{card.group!r}.")
+            node = next(n for n in card.diagram.nodes if n.group == card.group)
             panel.append(self._html(node.prompt or node.title, "pcp-group-heading",
                                     name="heading"))
             # Below the prompt, the label of the group's one field would only repeat it
@@ -674,10 +688,10 @@ class Adapter:
         panel = self._box(w.VBox, panel, "pcp-group-panel", name="group panel")
         if card.diagram is None:
             return self._box(w.VBox, [self._group_names(card), panel], name="groups")
-        index = {c.name: i for i, c in enumerate(card.categories)}
-        side = [self._diagram(card.stage, card.diagram, card.categories, card.group)]
+        classes = _category_classes(card.categories)
+        side = [self._diagram(card.stage, card.diagram, card.categories, classes, card.group)]
         if card.diagram.caption:
-            side.append(self._caption(card.diagram, index))
+            side.append(self._caption(card.diagram, classes))
         return self._box(w.HBox, [
             self._box(w.VBox, side, "pcp-diagram-side", name="diagram side"), panel],
             "pcp-diagram-view", name="groups")
@@ -698,32 +712,37 @@ class Adapter:
                 "pcp-selected" if group == card.group else ""))
         return self._box(w.HBox, buttons, "pcp-row", "pcp-group-names", name="group names")
 
-    def _diagram(self, stage, diagram, categories, focus):
-        """Return the drawing of a diagram, with a transparent button over each node that
-        shows the node's group."""
-        children = [self._make(w.HTML, ("pcp-diagram-drawing",), name="drawing",
-                               value=drawing.svg(diagram, categories, focus,
-                                                 f"{self.scope}-{stage}"))]
-        for node, (left, top, width, height) in zip(
-                diagram.nodes, drawing.node_boxes(diagram.nodes)):
-            hint = node.hint or f"{node.title}: click to choose."
-            children.append(self._make(
-                w.Button, ("pcp-node-button", "pcp-node-button-focus" if node.group == focus
-                           else ""), "click",
-                lambda _, group=node.group: Intent.show_group(stage, group),
-                key=("show group", stage, node.group), description="", tooltip=hint,
-                layout=dict(left=f"{left:.2f}%", top=f"{top:.2f}%", width=f"{width:.2f}%",
-                            height=f"{height:.2f}%")))
-        return self._box(w.Box, children, "pcp-diagram", name="diagram")
+    def _diagram(self, stage, diagram, categories, classes, focus):
+        """Return a diagram: its hub, and below it a trunk with a row per node, each with its
+        link and a transparent button over it that shows the node's group. The row of the
+        group focus is joined to the panel next to the diagram, as a tab is. classes holds the
+        class of each category by name (see _category_classes)."""
+        links = {c.name: c.link for c in categories}
+        rows = []
+        for node in diagram.nodes:
+            cat = classes.get(node.category, "")
+            box = self._covered(
+                drawing.node(node, node.group == focus), Intent.show_group(stage, node.group),
+                ("show group", stage, node.group), "pcp-node", cat,
+                "" if node.value else "pcp-node-unset",
+                "pcp-node-focus" if node.group == focus else "", name=("node", node.group),
+                hint=node.hint or f"{node.title}: click to choose.")
+            rows.append(self._box(w.HBox, [
+                self._make(w.HTML, ("pcp-node-link",), name=("node link", node.group),
+                           value=drawing.link(cat, links.get(node.category))), box],
+                "pcp-node-row", name=("node row", node.group)))
+        return self._box(w.VBox, [
+            self._make(w.HTML, ("pcp-hub",), name="hub", value=drawing.hub(diagram)),
+            self._box(w.VBox, rows, "pcp-trunk", name="trunk")], "pcp-diagram", name="diagram")
 
     def _caption(self, diagram, categories):
         """Return a diagram's caption: its label, then its segments, each in its category's
-        color."""
+        color. categories holds the class of each category by name (see _category_classes)."""
         spans = []
         for segment in diagram.caption:
             classes = ["pcp-segment"]
             if segment.category in categories:
-                classes.append(f"pcp-cat-{categories[segment.category]}")
+                classes.append(categories[segment.category])
             if segment.unset:
                 classes.append("pcp-segment-unset")
             spans.append(f'<span class="{" ".join(classes)}">{html.escape(segment.text)}'
@@ -741,15 +760,16 @@ class Adapter:
         all unavailable has no column: its options are a line of small buttons below the
         columns, which say why when clicked."""
         columns, unavailable = [], []
-        for i, category in enumerate(categories):
+        classes = _category_classes(categories)
+        for category in categories:
             rows = [r for r in field.options if r.category == category.name]
             if not rows:
                 continue
             if all(r.valid is False and not r.selected for r in rows):
                 unavailable += rows
                 continue
-            cards = [self._choice(field, row, i) for row in rows]
-            header = self._make(w.HTML, ("pcp-choice-header", f"pcp-cat-{i}"),
+            cards = [self._choice(field, row, classes[category.name]) for row in rows]
+            header = self._make(w.HTML, ("pcp-choice-header", classes[category.name]),
                                 name=("category", category.name),
                                 value=f'<b title="{html.escape(category.description)}">'
                                       f'{html.escape(category.label)}</b>')
@@ -761,7 +781,7 @@ class Adapter:
             header = ([self._make(w.HTML, ("pcp-choice-header",), name=("category", ""),
                                   value=f"<b>{html.escape(field.others_label)}</b>")]
                       if field.others_label else [])
-            children.append(self._box(w.VBox, header + [self._choice(field, row, None)
+            children.append(self._box(w.VBox, header + [self._choice(field, row, "")
                                                         for row in others],
                                       "pcp-choice-column", "pcp-choice-others",
                                       name=("column", "")))
@@ -778,9 +798,10 @@ class Adapter:
                 "pcp-row", "pcp-unavailable-row", name="unavailable"))
         return self._box(w.VBox, children, name="choices")
 
-    def _choice(self, field, row, index):
-        """Return an option as a card: its text and description, in its category's color,
-        with a transparent button over it that picks the option."""
+    def _choice(self, field, row, cat):
+        """Return an option as a card: its text and description, in the color of its
+        category's class cat, or "", with a transparent button over it that picks the
+        option."""
         state = ("pcp-selected" if row.selected else "pcp-invalid" if row.valid is False
                  else "pcp-undecided" if row.valid is None else "")
         hint = row.reason or row.description or ""
@@ -789,12 +810,9 @@ class Adapter:
         text = f"<div class='pcp-choice-name'>{html.escape(row.text)}</div>"
         if row.description:
             text += f"<div class='pcp-choice-desc'>{html.escape(row.description)}</div>"
-        return self._box(w.Box, [
-            self._make(w.HTML, (), name=("choice text", row.text), value=text),
-            self._button("", Intent.pick(field.name, row.text), ("pick", field.name, row.text),
-                         "pcp-cover", enabled=field.editable, hint=hint)],
-            "pcp-choice", state, f"pcp-cat-{index}" if index is not None else "",
-            name=("choice", row.text))
+        return self._covered(text, Intent.pick(field.name, row.text),
+                             ("pick", field.name, row.text), "pcp-choice", state, cat,
+                             name=("choice", row.text), enabled=field.editable, hint=hint)
 
     # Fields
 

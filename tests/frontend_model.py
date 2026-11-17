@@ -187,13 +187,13 @@ def changing_state(module):
     return changing
 
 
-def trio_spec(stage="Trio"):
-    """Return a spec of one stage, by default Trio, with three models a, b and c of one class
-    each: a live model or a fake one; x of a needs p of b, and q of b needs n of c."""
+def trio_spec():
+    """Return a spec of one stage, Trio, with three models a, b and c of one class each: a
+    live model or a fake one; x of a needs p of b, and q of b needs n of c."""
     a, b, c = OneOfVar("a", ("x", "y")), OneOfVar("b", ("p", "q")), OneOfVar("c", ("m", "n"))
     return Spec([a, b, c], [Constraint("x needs p", Implies(a == "x", b == "p"), "x needs p."),
                             Constraint("q needs n", Implies(b == "q", c == "n"), "q needs n.")],
-                [], [Stage(stage, ["a", "b", "c"])])
+                [], [Stage("Trio", ["a", "b", "c"])])
 
 
 class TrioPresentation(Presentation):

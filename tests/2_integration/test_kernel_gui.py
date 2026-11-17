@@ -85,7 +85,8 @@ STANDARD_COMPSET = (
     "pick GRID_MODE Standard",
     "button SupportLevel reopen", "pick SUPPORT_LEVEL All",
     "button SupportLevel change_confirmed", "pick COMP_ATM_FILTER cam", "pick COMP_LND_FILTER clm",
-    "button ModelsToInclude apply_defaults",
+    "button ModelsToInclude apply_defaults", "= stage StandardCompset",
+    "button ModelsToInclude continue",
     "search COMPSET_ALIAS FW1850", "pick COMPSET_ALIAS FW1850",
     "pick GRID_MODE Standard", "= stage StandardGrid",
 )
@@ -260,16 +261,16 @@ def test_repeating_a_scenario_takes_no_longer(cesm):
 def test_the_compset_diagram_and_its_presets_come_from_the_catalog(cesm):
     """The stages of a custom compset show a diagram with one node per class, whose models
     are named only if they are models of CIME's catalog. A preset of the components picks the
-    models of its compset, and the presets are offered again once the stage is cleared."""
-    from visualCaseGen.presentation import MODEL_NAMES, PLACES
+    models of its compset, and the card stays open, asking the user to continue. The presets
+    are offered again once the stage is cleared."""
+    from visualCaseGen.presentation import MODEL_NAMES
     models = {m for c in cesm.catalog.models.values() for m in c}
     assert set(MODEL_NAMES) <= models
     controller = cesm.controller(tools=False)
     run_text(controller, ("pick COMPSET_MODE Custom", "pick INITTIME 2000"))
     card = next(c for c in controller.screen().cards if c.focus)
-    assert sorted(PLACES) == sorted(CLASSES)
-    assert [n.group for n in card.diagram.nodes] == list(PLACES)
-    assert all(n.place for n in card.diagram.nodes)
+    # The nodes are in the order of the compset long name
+    assert [n.group for n in card.diagram.nodes] == list(CLASSES)
     assert not any(n.value for n in card.diagram.nodes) and card.presets
     compsets = {s.alias: s for s in cesm.catalog.compsets}
     for preset in card.presets:
@@ -277,6 +278,10 @@ def test_the_compset_diagram_and_its_presets_come_from_the_catalog(cesm):
         components = compsets[preset.name].components
         assert all(controller.session.configuration[f"COMP_{c}"] == components[c][0]
                    for c in CLASSES), preset.name
+        card = next(c for c in controller.screen().cards if c.focus)
+        assert card.stage == "Components", preset.name
+        assert card.prompt.text.startswith(f"Started from {preset.label}."), card.prompt.text
+        assert [b.name for b in card.prompt.buttons] == ["continue"]
         run_text(controller, ("button Components reopen", "button Components revert"))
         if controller.session.active != "Components":
             # The question that asks before clearing the later stages

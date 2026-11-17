@@ -42,16 +42,18 @@ confirmation; else, or once all stages are closed, it only shows its card open. 
 e.g., a value or a run of its tool, is checked as if the stage were reopened, and then held
 while the card asks whether to make it. When an intent closes stages whose values the earlier
 choices implied, the card of such a stage stays open, naming the values, until the user clicks
-Continue. A run that confirms its stage leaves the card open with its result. Once all stages
-are closed, the last card stays open and offers Start over.
+Continue. So does the card of a stage that one intent closes by choosing several of its values,
+e.g., a preset or Apply defaults, so that the user sees them before going on. A run that
+confirms its stage leaves the card open with its result. Once all stages are closed, the last
+card stays open and offers Start over.
 
 An open card asks for the user's attention with one thing at a time (see _attention): a
 question that holds a change; else the refusal of the last intent, while the stage's own
-question waits; else that question. A stage's own questions are, in order: the notice of
-implied values; Start over; Confirm, after its tool's work or for the require-confirm policy;
-Continue, to go on with the values of the reopened stage; and Continue, once the values of a
-stage with a text or number field are typed, since a typed value reaches the session only when
-its box loses the focus.
+question waits; else that question. A stage's own questions are, in order: the notice of the
+values just chosen or implied; Start over; Confirm, after its tool's work or for the
+require-confirm policy; Continue, to go on with the values of the reopened stage; and Continue,
+once the values of a stage with a text or number field are typed, since a typed value reaches
+the session only when its box loses the focus.
 """
 
 import collections
@@ -215,8 +217,7 @@ class Controller:
         # of checkbox lists by name, as (ticked options, value, stage), and the texts of the
         # options ticked, in the order ticked, the group the user chose to show by stage, as
         # (group, its values then), the finished stage the user returned to, whose card is
-        # open, or None, and the notice that names the implied values of the stages just
-        # closed, shown in that card, or None
+        # open, or None, and the notice shown in that card, or None; _show_card sets both
         self._view = "main"
         self._search, self._all, self._unavailable, self._drafts = {}, set(), set(), {}
         self._ticks, self._groups = {}, {}
@@ -276,6 +277,7 @@ class Controller:
         asked, self._held = self._held, None
         self._apply_finished_runs()
         before = self._statuses()
+        chosen = dict(self.session.choices) if self.session is not None else {}
         try:
             if intent.kind != "start" and self.session is None:
                 outcome = Outcome(REFUSED, "The session has not started yet.")
@@ -291,10 +293,10 @@ class Controller:
                 if intent.kind != "button" and active is not None and \
                         self._target(intent) == active:
                     # An intent on the active stage, e.g., from a script, opens its card
-                    self._viewing = None
+                    self._show_card(None)
                 outcome = getattr(self, f"_do_{intent.kind}")(intent)
             self._after_intent()
-            self._note_closed(before, intent)
+            self._note_closed(before, chosen, intent, outcome)
             self._show_refusal(outcome)
         except Exception as error:
             outcome = self._error(error, intent)
@@ -345,13 +347,13 @@ class Controller:
             return {}
         return {stage: self.session.status(stage) for stage in self.session.stage_views}
 
-    def _note_closed(self, before, intent):
-        """Note the stages that the intent closed, after dropping the notice of implied values
-        if its card is no longer open. If the earlier choices implied some values of the
-        stages just closed, show the card of the intent's stage, or of the first such stage,
-        with a notice that names the values and continues."""
-        if self._notice is not None and self._notice.stage != self._viewing:
-            self._notice = None
+    def _note_closed(self, before, chosen, intent, outcome):
+        """Note the stages that the intent closed, given the statuses and the choices before
+        it. If the intent closed its stage by choosing several of its values at once, e.g., a
+        preset, or the earlier choices implied some values of the stages just closed, show the
+        card of the intent's stage, or of the first such stage, with a notice that continues.
+        The notice starts with the outcome's message, e.g., the preset the stage started from,
+        and names the implied values."""
         after = self._statuses()
         self._just_closed = tuple(s for s, status in after.items()
                                   if status == "closed" and before.get(s) not in (None, "closed"))
@@ -364,15 +366,29 @@ class Controller:
             if implied:
                 parts.append(f"{self._title(stage)}: {', '.join(implied)}")
                 implying.append(stage)
-        if not parts:
+        several, stage = False, self._target(intent) if self._just_closed else None
+        if stage in self._just_closed:
+            choices = self.session.choices
+            several = sum(1 for name in self.session.stage_views[stage].variables
+                          if name in choices and (name not in chosen
+                                                  or chosen[name] != choices[name])) > 1
+        if not parts and not several:
             return
-        stage = self._target(intent)
-        if stage not in implying:
+        if stage not in implying and not several:
             stage = implying[0]
-        self._viewing = stage
-        self._notice = _prompt(
-            stage, f"Your choices imply the remaining values of {' and of '.join(parts)}.",
-            "continue", "Continue", "Go on to the next step.")
+        texts = [outcome.message] if several and outcome.message else []
+        if parts:
+            texts.append(f"Your choices imply the remaining values of {' and of '.join(parts)}.")
+        if several:
+            texts.append("Check the values, then continue.")
+        self._show_card(stage, _prompt(stage, " ".join(texts), "continue", "Continue",
+                                  "Go on to the next step."))
+
+    def _show_card(self, stage, notice=None):
+        """Show the card of a finished stage, or of the active stage if stage is None, with a
+        notice in it or None. Showing another card drops the notice, since it is about that
+        card."""
+        self._viewing, self._notice = stage, notice
 
     def _label(self, name):
         """Return the label of a variable as its field shows it."""
@@ -698,7 +714,7 @@ class Controller:
 
     def _make_change(self, stage, intent):
         """Reopen the stage the user returned to and do the held intent in it."""
-        self._viewing = None
+        self._show_card(None)
         result = self.session.stage_views[stage].reopen()
         if not result:
             return self._result(result, stage=stage)
@@ -711,14 +727,14 @@ class Controller:
         if stage is None:
             return Outcome(REFUSED, "There is no finished stage to go back to.")
         if stage == self.session.active:
-            self._viewing = None
+            self._show_card(None)
             return Outcome(NONE)
         if self.session.status(stage) != "closed":
             return Outcome(REFUSED, f"{self._title(stage)} is not a finished stage.")
         if self.session.active is None or self._lost_by_reopening(stage):
-            self._viewing = stage
+            self._show_card(stage)
             return Outcome(NONE)
-        self._viewing = None
+        self._show_card(None)
         return self._result(self.session.stage_views[stage].reopen(), stage=stage)
 
     def _previous(self, stage):
@@ -752,11 +768,11 @@ class Controller:
         if self.session is None:
             return
         if self._viewing is not None and self.session.status(self._viewing) != "closed":
-            self._viewing = None
+            self._show_card(None)
         active = self.session.active
         if active is None and self._viewing is None:
             # All stages are closed: the last one's card stays open, to start over
-            self._viewing = self._last_stage()
+            self._show_card(self._last_stage())
         for name, (draft, value, stage) in list(self._drafts.items()):
             if stage not in (active, self._viewing) or self.session.views[name].value != value:
                 del self._drafts[name]
@@ -831,7 +847,7 @@ class Controller:
                                                           describe(self.session, result))
                 else:
                     # The card stays open, so the user sees the result of the run
-                    self._viewing = stage
+                    self._show_card(stage)
                     self._run_confirmed.add(stage)
 
     def wait_for_tool(self, stage, timeout=None):
@@ -958,6 +974,8 @@ class Controller:
         if diagram is not None or any(r.category for f in fields for r in f.options):
             categories = self._kept(("categories",),
                                     lambda: tuple(self.presentation.categories()))
+        if diagram is not None:
+            _check_diagram(stage, diagram, categories, fields)
         card = dict(stage=stage, title=title, description=description, headings=headings,
                     fields=fields, tool=panel, message=message, prompt=prompt, focus=True,
                     group=group, diagram=diagram, categories=categories)
@@ -1022,7 +1040,7 @@ class Controller:
            session when its box loses the focus, so the user needs something to click.
         """
         session = self.session
-        if self._notice is not None and self._notice.stage == stage:
+        if stage == self._viewing and self._notice is not None:
             return self._notice
         if stage == self._last_stage():
             return _prompt(stage, self.presentation.complete_text(session), "start_over",
@@ -1056,7 +1074,7 @@ class Controller:
         before the click, and may close the stage, so a stage that is no longer active goes
         on without a word."""
         if stage == self._viewing:
-            self._viewing = None
+            self._show_card(None)
             return Outcome(NONE)
         if self.session.status(stage) != "active":
             return Outcome(NONE)
@@ -1208,6 +1226,20 @@ class Controller:
             details=result.details if result is not None else None,
             links=tuple((text, str(path)) for text, path in (result.links if result else ())),
             can_cancel=running and tool.cancellable)
+
+
+def _check_diagram(stage, diagram, categories, fields):
+    """Raise ValueError if a diagram cannot be shown with the categories and fields of its
+    stage's card: if a node's category is not among the categories, or a group of the fields
+    has no node, which would leave its fields out of reach."""
+    unknown = {n.category for n in diagram.nodes} - {c.name for c in categories} - {""}
+    if unknown:
+        raise ValueError(f"The diagram of {stage!r} has nodes of the categories "
+                         f"{sorted(unknown)}, which are not among the categories.")
+    missing = {f.group for f in fields if f.group} - {n.group for n in diagram.nodes}
+    if missing:
+        raise ValueError(f"The diagram of {stage!r} has no node for the groups "
+                         f"{sorted(missing)}.")
 
 
 def _prompt(stage, text, name, label, hint="", role="safe"):
