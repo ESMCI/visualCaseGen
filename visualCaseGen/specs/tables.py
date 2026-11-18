@@ -25,7 +25,7 @@ import collections
 
 import z3
 
-from ProConPy.kernel.spec import Constraint, Has, In, OneOfVar, Table
+from ProConPy.kernel.spec import Constraint, Has, HasAtMostOne, In, OneOfVar, Table
 from visualCaseGen.specs.catalog import blank_wins, first_holding, resolved, search
 from visualCaseGen.specs.cime_catalog import CLASSES, NULL, physics_text
 from visualCaseGen.specs.variables import FILTER_ANY, FILTER_NONE, GRID_VARIABLES, NEW, NONE
@@ -141,34 +141,63 @@ def _t1(b):
     for c in CLASSES:
         model, physics, option = v[f"COMP_{c}"], v[f"COMP_{c}_PHYS"], v[f"COMP_{c}_OPTION"]
         source = b.provenance(b.component_files(c))
-        # The options that only compsets use come from the compset files too
-        catalog_only = {o for p in physics.values
-                        for o in catalog.catalog_only_options.get(p, [])}
-        with_compsets = b.provenance(b.component_files(c) + b.compset_files())
         tables.append(Table(f"{c} physics", (model.name, physics.name),
                             [(m, p) for m in model.values for p in catalog.physics.get(m, [])],
                             provenance=source))
         allowing = collections.defaultdict(list)
         for p in physics.values:
-            for o in catalog.options[p] + catalog.catalog_only_options.get(p, []):
+            for o in catalog.options[p]:
                 allowing[o].append(p)
         # One table per option: the physics that allow it
         for o in option.values:
             if o != NONE:
                 tables.append(Table(f"{c} option {o}", (physics.name,),
                                     [(p,) for p in allowing[o]], guard=Has(option, o),
-                                    provenance=with_compsets if o in catalog_only else source))
+                                    provenance=source))
         others = [z3.Not(Has(option, o)) for o in option.values if o != NONE]
         constraints.append(Constraint(
             f"{c} options or (none)",
             z3.And(z3.Or([Has(option, o) for o in option.values]),
                    z3.Implies(Has(option, NONE), z3.And(others))),
             f"Choose {NONE} or at least one {c} option, not both.", provenance=source))
+        # How many options each model takes, which create_newcase checks
+        for m in model.values:
+            mine = [o for o in option.values
+                    if any(o in catalog.options[p] for p in catalog.physics.get(m, []))]
+            count = _option_count(option, mine, catalog.modifier_modes.get(m, "*"))
+            if count is not None:
+                formula, text = count
+                constraints.append(Constraint(f"{c} {m} option count",
+                                              z3.Implies(model == m, formula),
+                                              f"{m.upper()} takes {text}.", provenance=source))
     # A custom compset can use the start times of the catalog compsets
     tables.append(Table("custom compset start times", ("INITTIME",),
                         [(t,) for t in catalog.inittimes], guard=v["COMPSET_MODE"] == "Custom",
                         provenance=b.provenance(b.compset_files())))
     return tables, constraints
+
+
+def _option_count(option, options, mode):
+    """Return the formula that a model's options hold to by its modifier_mode (see
+    Catalog.modifier_modes), with its text, or None for "*", any number.
+
+    Parameters
+    ----------
+    option : SomeOfVar
+        The options of the model's class.
+    options : sequence of str
+        The options of the model.
+    mode : str
+        "1" exactly one option, "+" one or more, "?" at most one, or "*".
+    """
+    if mode == "1":
+        return z3.And(z3.Not(Has(option, NONE)), HasAtMostOne(option, options)), \
+            "exactly one option"
+    if mode == "+":
+        return z3.Not(Has(option, NONE)), "one or more options"
+    if mode == "?":
+        return HasAtMostOne(option, options), "at most one option"
+    return None
 
 
 def _option_cell(options):

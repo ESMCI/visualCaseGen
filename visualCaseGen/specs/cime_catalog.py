@@ -139,8 +139,13 @@ class Catalog:
         self.models = {c: list(cime.models[c]) for c in CLASSES}
         self.physics = {m: list(cime.comp_phys.get(m, [])) for c in CLASSES
                         for m in self.models[c]}
-        self.options = {p: list(cime.comp_options.get(p, [])) for ps in self.physics.values()
-                        for p in ps}
+        # An option with "_" in its name, e.g., DOCN's SST_AQUAP, is invalid.
+        self.options = {p: [o for o in cime.comp_options.get(p, []) if "_" not in o]
+                        for ps in self.physics.values() for p in ps}
+        # How many options each model takes (CIME's modifier_mode):
+        # "1" exactly one, "+" one or more, "?" at most one, "*" any number
+        self.modifier_modes = {m: cime.modifier_modes.get(m, "*") for c in CLASSES
+                               for m in self.models[c]}
         self._read_files()
         self._read_compsets()
         self._read_resolutions()
@@ -214,27 +219,28 @@ class Catalog:
         return model, physics, options
 
     def _read_compsets(self):
-        """Read the compsets, and the options that only compsets use."""
+        """Read the compsets that create_newcase accepts. The others are kept in rejected,
+        each with CIME's reason, e.g., a compset that gives a model an option its description
+        does not list (see CIME_interface.description_problem)."""
         files = self.cime._files
         sources = {}
-        self.compsets = []
-        self.catalog_only_options = collections.defaultdict(list)
+        self.compsets, self.rejected = [], []
         for alias, compset in self.cime.compsets.items():
             tokens = compset.lname.split("_")
             components = {}
             for i, c in enumerate(CLASSES):
-                model, physics, options = self._split_token(c, tokens[i + 1])
-                for option in options:
-                    if option not in self.options[physics] and \
-                            option not in self.catalog_only_options[physics]:
-                        self.catalog_only_options[physics].append(option)
-                components[c] = (model, physics, options)
+                components[c] = self._split_token(c, tokens[i + 1])
+            problems = [p for p in (self.cime.description_problem(components[c][0],
+                                                                  compset.lname)
+                                    for c in CLASSES) if p]
+            if problems:
+                self.rejected.append((alias, problems[0]))
+                continue
             if compset.model not in sources:
                 sources[compset.model] = os.path.normpath(
                     files.get_value("COMPSETS_SPEC_FILE", {"component": compset.model}))
             self.compsets.append(Compset(alias, compset.lname, tokens[0], components,
                                          sources[compset.model]))
-        self.catalog_only_options = dict(self.catalog_only_options)
         self.supported_grids = {a: list(g) for a, g in self.cime.sci_supported_grids.items()}
         # The start times, the most used first, e.g., 2000 before HIST and 1850
         uses = collections.Counter(s.inittime for s in self.compsets)
@@ -290,7 +296,7 @@ class Catalog:
         base = []
         for model in self.models[c]:
             for physics in self.physics[model]:
-                for option in self.options[physics] + self.catalog_only_options.get(physics, []):
+                for option in self.options[physics]:
                     if option not in base:
                         base.append(option)
         before = collections.defaultdict(set)
@@ -341,9 +347,5 @@ class Catalog:
         write("custom_grids.csv", ["component", "grid", "compset", "not_compset"],
               [[comp, name, d.compset_constr, d.not_compset_constr]
                for comp, domains in self.domains.items() for name, d in domains.items()])
-        write("catalog_only_options.csv", ["physics", "option", "compsets"],
-              [[p, o, " ".join(s.alias for s in self.compsets
-                               if o in s.components[c][2] and s.components[c][1] == p)]
-               for c in CLASSES for p, options in self.catalog_only_options.items()
-               for o in options if any(p in self.physics[m] for m in self.models[c])])
+        write("rejected_compsets.csv", ["alias", "reason"], self.rejected)
         (directory / "SOURCES.txt").write_text(self.header() + "\n")

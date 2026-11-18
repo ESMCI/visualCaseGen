@@ -182,10 +182,7 @@ class CesmPresentation(Presentation):
         if name == f"COMP_{c}_PHYS" and model is not None:
             return values - frozenset(self.catalog.physics[model])
         if name == f"COMP_{c}_OPTION" and physics is not None:
-            # Also the options that only compsets use, e.g., LCPL of DLND
-            listed = (self.catalog.options[physics]
-                      + self.catalog.catalog_only_options.get(physics, []))
-            return values - frozenset(listed) - {NONE}
+            return values - frozenset(self.catalog.options[physics]) - {NONE}
         return frozenset()
 
     def categories(self):

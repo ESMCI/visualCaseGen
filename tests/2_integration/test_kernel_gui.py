@@ -290,9 +290,9 @@ def test_the_compset_diagram_and_its_presets_come_from_the_catalog(cesm):
 
 
 def test_the_options_list_hides_no_option_the_spec_allows(cesm):
-    """The options of a physics that the spec allows, e.g., DLND's LCPL, which only compsets
-    use, are never hidden from its options list. The allowed options come from the spec's
-    option tables, so the test does not repeat the catalog lists that hidden uses."""
+    """The options of a physics that the spec allows are never hidden from its options list.
+    The allowed options come from the spec's option tables, so the test does not repeat the
+    catalog lists that hidden uses."""
     from types import SimpleNamespace
 
     from visualCaseGen.presentation import CesmPresentation

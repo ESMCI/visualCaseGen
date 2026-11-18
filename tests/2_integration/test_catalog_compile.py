@@ -47,7 +47,6 @@ _AQUAPLANET = ("Core2 forcing can only be used with T62 grid.",
 #: The compsets that no configuration allows in the cesm3_0_beta09 catalog, each with messages
 #: that its explanation includes.
 INVALID = MappingProxyType({
-    "AA": ("Must pick a valid DWAV option.",),
     "ADAQP3": _AQUAPLANET, "ADAQPFILE": _AQUAPLANET, "ADESP": _AQUAPLANET,
     "ADESP_TEST": _AQUAPLANET, "ADSOMAQP": _AQUAPLANET,
     "AIAF": ("DOCN%IAF (interannual) is not implemented in CDEPS docn.",),
@@ -426,12 +425,17 @@ def test_catalog_reports(cesm):
     assert len(catalog.dropped) == 22
     assert set(AIS8_GRIS4) <= {e.alias for e in catalog.entries}
     assert len(catalog.unreachable_entries()) == 4
-    assert catalog.catalog_only_options == {"DLND": ["LCPL"]}
+    # create_newcase refuses AA: DLND's description does not list LCPL
+    assert [alias for alias, _ in catalog.rejected] == ["AA"]
+    assert "No description found for comp_class lnd" in catalog.rejected[0][1]
+    assert all("_" not in o for options in catalog.options.values() for o in options)
+    assert {m: mode for m, mode in catalog.modifier_modes.items() if mode != "*"} == {
+        "datm": "1", "clm": "1", "dlnd": "1", "dice": "1", "docn": "1", "mizuroute": "?",
+        "drof": "1", "cism": "+", "dglc": "1", "dwav": "1"}
     assert catalog.inittimes[:4] == ["2000", "HIST", "1850", "2010"]
     assert cesm.variables["INITTIME"].values == tuple(catalog.inittimes)
     start_times = next(t for t in cesm.tables if t.name == "custom compset start times")
     assert len(start_times.rows) == 12
-    aa = next(s for s in catalog.compsets if s.alias == "AA")
-    assert "LCPL" in aa.components["LND"][2]
     assert cesm.added == {"COMP_LND": ["slim"], "ROF_GRID": ["r8th"],
-                          "COMP_ATM_OPTION": ["DABIP04"], "WAV_GRID": ["wtx0.66v1"]}
+                          "COMP_ATM_OPTION": ["DABIP04"], "WAV_GRID": ["wtx0.66v1"],
+                          "COMP_OCN_OPTION": ["SST_AQUAP"]}

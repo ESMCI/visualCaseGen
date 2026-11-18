@@ -273,28 +273,31 @@ def options_of(spec, count, *formulas):
     return result, chosen
 
 
-#: For the rewritten rules about an option, cases that a rule decides unlike its legacy rule,
-#: since the options include more than its literal: an assignment, a variable, a value, and
-#: whether the value is valid. A value that is not valid names the rule, by the start of its
-#: message, among the reasons. Four rules have no case:
+#: For the rewritten rules about an option, cases that the spec decides: an assignment, a
+#: variable, a value, and whether the value is valid. A value that is not valid names the
+#: rule, by the start of its message, among the reasons.
+#:
+#: For a model that takes any number of options, e.g., CAM or CICE, a case gives two options,
+#: and the rule decides it unlike its legacy rule, which reads exactly the options of its
+#: literal. A model that takes exactly one option by CIME's modifier_mode, e.g., DATM or CLM,
+#: cannot take two (Catalog.modifier_modes), so its cases give one option, which the rule
+#: decides as its legacy rule does; these cases keep each rule tested.
+#:
+#: Four rules have no case:
 #:  - the rule on the simple CAM options. The tables refuse a simple option with an option of
 #:    another physics, e.g., {HS94, CT1S1}, before any rule. With the rule on the specialized
 #:    physics, the tables imply this rule, so no case can show a difference.
 #:  - the three rules of GLACIER_GRID_RULES. With the rule that CISM names each ice sheet once,
 #:    they decide every set of options as the legacy rules do
 #:    (test_cism_options_name_each_ice_sheet_once).
-#: The old spec refuses the case of the CLM4.5 rule too. Its legacy rule accepts the case, but
-#: the legacy rule that CLM can only be forced by a land-forcing DATM mode allowed one option
-#: only. So the case shows that the spec still refuses CRUJRA2024 with CLM4.5 after that rule
-#: was loosened.
 OPTION_CASES = (
-    ("When in aquaplanet mode", {"COMP_OCN": "docn", "COMP_OCN_OPTION": {"AQP1", "DOM"}},
+    ("When in aquaplanet mode", {"COMP_OCN": "docn", "COMP_OCN_OPTION": {"AQP1"}},
      "OCN_GRID", "tx2_3v2", False),
     ("SCAM (single-column CAM)", {"COMP_ATM": "cam", "COMP_ATM_OPTION": {"SCAM", "CT2S1"}},
      "ATM_GRID", "0.9x1.25", False),
-    ("JRA forcing", {"COMP_ATM": "datm", "COMP_ATM_OPTION": {"JRA", "CPLHIST"}},
+    ("JRA forcing", {"COMP_ATM": "datm", "COMP_ATM_OPTION": {"JRA"}},
      "ATM_GRID", "T62", False),
-    ("Core2 forcing can only", {"COMP_ATM": "datm", "COMP_ATM_OPTION": {"IAF", "CPLHIST"}},
+    ("Core2 forcing can only", {"COMP_ATM": "datm", "COMP_ATM_OPTION": {"IAF"}},
      "ATM_GRID", "TL319", False),
     ("PORT", {"COMP_ATM": "cam", "COMP_ATM_OPTION": {"PORT", "CT1S1"}}, "COMP_OCN", "mom",
      False),
@@ -307,7 +310,7 @@ OPTION_CASES = (
      "INITTIME", "2000", False),
     ("SCAM runs", {"COMP_ATM": "cam", "COMP_ATM_OPTION": {"SCAM", "CT2S1"}},
      "COMP_ROF", "mosart", False),
-    ("Aquaplanet data ocean", {"COMP_OCN": "docn", "COMP_OCN_OPTION": {"AQP1", "DOM"}},
+    ("Aquaplanet data ocean", {"COMP_OCN": "docn", "COMP_OCN_OPTION": {"AQP1"}},
      "COMP_LND", "clm", False),
     ("Prescribed CICE", {"COMP_ICE": "cice", "COMP_ICE_OPTION": {"PRES", "CMIP6"}},
      "COMP_OCN", "mom", False),
@@ -317,44 +320,43 @@ OPTION_CASES = (
     ("The slab ocean model", {"COMP_OCN": "docn", "COMP_OCN_OPTION": {"SOM"},
                               "COMP_ICE": "cice"},
      "COMP_ICE_OPTION", {"PRES", "CMIP6"}, False),
-    ("DOCN%IAF", {"COMP_OCN": "docn"}, "COMP_OCN_OPTION", {"IAF", "DOM"}, False),
-    ("DATM%MOSARTTEST", {"COMP_ATM": "datm"}, "COMP_ATM_OPTION", {"MOSARTTEST", "CPLHIST"},
-     False),
+    ("DOCN%IAF", {"COMP_OCN": "docn"}, "COMP_OCN_OPTION", {"IAF"}, False),
+    ("DATM%MOSARTTEST", {"COMP_ATM": "datm"}, "COMP_ATM_OPTION", {"MOSARTTEST"}, False),
     ("CLM can only be forced", {"COMP_ATM": "datm", "COMP_LND": "clm", "COMP_OCN": "socn",
                                 "COMP_ICE": "sice"},
-     "COMP_ATM_OPTION", {"GSWP3v1", "CPLHIST"}, True),
+     "COMP_ATM_OPTION", {"GSWP3v1"}, True),
     ("CLM4.5 has no tuning mode", {"COMP_ATM": "datm", "COMP_LND": "clm",
                                    "COMP_LND_PHYS": "CLM45"},
-     "COMP_ATM_OPTION", {"CRUJRA2024", "CPLHIST"}, False),
-    ("Land-only DATM forcings", {"COMP_ATM": "datm", "COMP_ATM_OPTION": {"GSWP3v1", "CPLHIST"}},
+     "COMP_ATM_OPTION", {"CRUJRA2024"}, False),
+    ("Land-only DATM forcings", {"COMP_ATM": "datm", "COMP_ATM_OPTION": {"GSWP3v1"}},
      "COMP_OCN", "docn", False),
     ("Data atmosphere and data runoff", {"COMP_ATM": "datm", "COMP_ROF": "drof",
-                                         "COMP_ATM_OPTION": {"NYF", "CPLHIST"}},
+                                         "COMP_ATM_OPTION": {"NYF"}},
      "COMP_ROF_OPTION", {"JRA"}, False),
     ("Data atmosphere and data runoff", {"COMP_ATM": "datm", "COMP_ROF": "drof",
                                          "COMP_ATM_OPTION": {"NYF"}},
-     "COMP_ROF_OPTION", {"NYF", "IAF"}, True),
+     "COMP_ROF_OPTION", {"NYF"}, True),
     ("A data land model", {"COMP_LND": "dlnd", "COMP_GLC": "cism"},
-     "COMP_LND_OPTION", {"SCPL", "LCPL"}, True),
+     "COMP_LND_OPTION", {"SCPL"}, True),
     ("FATES with CLM4.5/CLM5", {"COMP_LND": "clm", "COMP_LND_PHYS": "CLM50",
-                                "COMP_LND_OPTION": {"FATES", "BGC"}},
+                                "COMP_LND_OPTION": {"FATES"}},
      "INITTIME", "HIST", False),
-    ("NOANTHRO", {"COMP_LND": "clm", "COMP_LND_OPTION": {"SP-NOANTHRO", "BGC"}},
+    ("NOANTHRO", {"COMP_LND": "clm", "COMP_LND_OPTION": {"SP-NOANTHRO"}},
      "INITTIME", "2000", False),
-    ("NLDAS2 forcing", {"COMP_ATM": "datm", "COMP_ATM_OPTION": {"NLDAS2", "CPLHIST"}},
+    ("NLDAS2 forcing", {"COMP_ATM": "datm", "COMP_ATM_OPTION": {"NLDAS2"}},
      "INITTIME", "1850", False),
-    ("1PT tower forcing", {"COMP_ATM": "datm", "COMP_ATM_OPTION": {"1PT", "CPLHIST"}},
+    ("1PT tower forcing", {"COMP_ATM": "datm", "COMP_ATM_OPTION": {"1PT"}},
      "ATM_GRID", "0.9x1.25", False),
     ("The 1x1_smallvilleIA", {"COMP_LND": "clm", "ATM_GRID": "1x1_smallvilleIA"},
-     "COMP_LND_OPTION", {"BGC-CROP", "FATES"}, True),
+     "COMP_LND_OPTION", {"BGC-CROP"}, True),
     ("When Core2 forcing", {"GRID_MODE": "Custom", "COMP_ROF": "drof",
-                            "COMP_ROF_OPTION": {"NYF", "IAF"}},
+                            "COMP_ROF_OPTION": {"NYF"}},
      "ROF_GRID", "r05", False),
     ("When JRA forcing", {"GRID_MODE": "Custom", "COMP_ROF": "drof",
-                          "COMP_ROF_OPTION": {"JRA", "JRA-1p5-2023"}},
+                          "COMP_ROF_OPTION": {"JRA"}},
      "ROF_GRID", "r05", False),
     ("When GLOFAS forcing", {"GRID_MODE": "Custom", "COMP_ROF": "drof",
-                             "COMP_ROF_OPTION": {"GLOFAS", "NULL"}},
+                             "COMP_ROF_OPTION": {"GLOFAS"}},
      "ROF_GRID", "r05", False),
 )
 
@@ -379,6 +381,27 @@ def test_a_rule_about_an_option_holds_whatever_options_come_with_it(cesm):
     without = {m for m, formula in rules.items() if uses_has(formula)
                and m not in ADDED_RULES and not any(m.startswith(c[0]) for c in OPTION_CASES)}
     assert without == {SIMPLE_CAM, *GLACIER_GRID_RULES}
+
+
+@pytest.mark.parametrize("sigma, name, value, valid", [
+    ({"COMP_ATM": "datm"}, "COMP_ATM_OPTION", {"GSWP3v1", "CRUv7"}, False),
+    ({"COMP_LND": "clm"}, "COMP_LND_OPTION", {"SP", "BGC"}, False),
+    ({"COMP_LND": "dlnd"}, "COMP_LND_OPTION", {"SCPL", "RCPL"}, False),
+    ({"COMP_OCN": "docn"}, "COMP_OCN_OPTION", {"DOM", "SOM"}, False),
+    ({"COMP_ICE": "cice"}, "COMP_ICE_OPTION", {"PRES", "CMIP6"}, True),
+    ({"COMP_ATM": "cam", "COMP_ATM_PHYS": "CAM70"}, "COMP_ATM_OPTION", {"LT", "CT1S1"}, True),
+], ids=["datm", "clm", "dlnd", "docn", "cice", "cam"])
+def test_a_model_takes_as_many_options_as_cime_allows(cesm, sigma, name, value, valid):
+    """A model takes as many options as its modifier_mode in CIME allows, since
+    create_newcase refuses any other number: DATM, CLM, DLND and DOCN take exactly one, while
+    CICE and CAM take any number. A refusal names the model's rule."""
+    engine = Engine(cesm.spec)
+    sigma = {n: frozenset(x) if isinstance(x, set) else x for n, x in sigma.items()}
+    assert engine.valid(sigma, name, frozenset(value)) is valid
+    if not valid:
+        model = next(m for n, m in sigma.items() if not n.endswith("_PHYS"))
+        reasons = engine.explain(sigma, name, frozenset(value)).assertions
+        assert ("constraint", f"{name[5:8]} {model} option count") in reasons
 
 
 def test_cism_options_name_each_ice_sheet_once(cesm):

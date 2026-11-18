@@ -61,7 +61,7 @@ def options(catalog, model, keep):
     """
     result = []
     for physics in catalog.physics.get(model, []):
-        for option in catalog.options[physics] + catalog.catalog_only_options.get(physics, []):
+        for option in catalog.options[physics]:
             if keep(option) and option not in result:
                 result.append(option)
     return tuple(result)
@@ -237,6 +237,9 @@ def constraints(variables, catalog):
                  glc == "sglc", wav == "swav")),
          "At least one component must be an active or a data model"),
 
+        # TODO: make this a soft constraint. No code was found that stops MOM6 with DWAV:
+        # MOM6_WW3_CPL_METHOD becomes "none" for _DWAV (mom/cime_config/config_component.xml),
+        # and no compset pairs them, so a test case would tell whether it runs.
         (Implies(ocn == "mom", wav != "dwav"),
          "MOM6 cannot be coupled with data wave component."),
 
@@ -350,6 +353,11 @@ def constraints(variables, catalog):
          "Specified dynamics (SDYN) and nudged (NUDG) CAM configurations require the HIST "
          "initialization period."),
 
+        # TODO: add a soft constraint that CAM60's 1PCT and 4xCO2 start in 1850. Their
+        # descriptions keep "other forcings at 1850 piControl levels", and 4xCO2 only sets
+        # co2vmr, which build-namelist removes when the use case sets flbc_file, as the 2000,
+        # 2010 and HIST cam6 use cases do.
+
         # cam/cime_config/config_compsets.xml: all SCAM compsets are
         # CLM%SP + CICE%PRES + DOCN%DOM + SROF_SGLC_SWAV.
         (Implies(HasAny(atm_options, scam_modes),
@@ -366,12 +374,20 @@ def constraints(variables, catalog):
          "Prescribed CICE (%PRES) reads the SST/ice-fraction dataset provided by the data ocean "
          "(DOCN) and cannot be used with other ocean components."),
 
+        # TODO: make this a soft constraint, and widen it: with DOCN, CICE uses PRES unless
+        # DOCN is SOM, whatever the atmosphere. Only DOCN's SOM mode sends the freeze/melt
+        # potential Fioo_q (cdeps/docn/docn_datamode_som_mod.F90, versus
+        # docn_datamode_sstdata_mod.F90), and CICE skips a missing field without an error, so
+        # a prognostic CICE over DOM never forms ice by freezing. No code stops the pair.
         (Implies(And(atm == "cam", Has(ocn_options, "DOM"), ice == "cice"),
                  Has(ice_options, "PRES")),
          "With CAM and a prescribed-SST data ocean (DOCN%DOM), CICE must run in prescribed mode "
          "(%PRES)."),
 
         # cdeps/docn/docn_datamode_som_mod.F90.
+        # TODO: make the part about PRES a soft constraint. docn_datamode_som_mod.F90 has no
+        # check for prescribed ice; the rule rests on what SOM is for, and on no compset using
+        # the pair.
         (Implies(Has(ocn_options, "SOM"), And(ice != "sice", Not(Has(ice_options, "PRES")))),
          "The slab ocean model (DOCN%SOM) requires a prognostic (or data) sea ice model; "
          "prescribed ice is not supported."),
@@ -400,6 +416,15 @@ def constraints(variables, catalog):
          "ocean or sea ice model."),
 
         # OMIP protocols (CORE-II, JRA55-do) and all CESM C/G compsets.
+        # TODO: make this a soft constraint. No code stops a DATM forcing with a DROF forcing
+        # of another family, e.g., DATM%JRA with DROF%IAF, and a user may want that.
+        # TODO: add a soft constraint that the DATM and DROF JRA options name the same
+        # version: JRA with JRA, JRA-1p4-2018 with it or its AIS0 variants, JRA-1p5-2023 with
+        # JRA-1p5-2023, and each JRA-RYF year with the same year. Each DROF JRA option reads
+        # its own dataset and years (cdeps/drof/cime_config/stream_definition_drof.xml), and
+        # every compset pairs identical names.
+        # TODO: add a soft constraint that DICE%IAF goes with DATM%IAF: both read the CORE-II
+        # interannual data of 1948-2009 (stream_definition_dice.xml, stream_definition_datm.xml).
         (Implies(And(atm == "datm", rof == "drof",
                      Not(HasAny(rof_options, ["NULL", "GLOFAS", "CPLHIST"]))),
                  And(Implies(Has(atm_options, "NYF"), Has(rof_options, "NYF")),
@@ -457,6 +482,9 @@ def constraints(variables, catalog):
          "Running both ice sheets (AIS and GRIS) requires the two-sheet ais8:gris4 GLC grid."),
 
         # CTSM: FATES does not support transient land use in CLM4.5 and CLM5.
+        # TODO: make this a soft constraint. CLM's build-namelist accepts FATES with
+        # 20thC_transient for clm4_5 and clm5_0; FATES only turns transient PFTs off, in every
+        # version (CLMBuildNamelist.pm), and CLM60 has a FATES compset at HIST.
         (Implies(And(In(lnd_phys, ["CLM45", "CLM50"]), HasAny(lnd_options, fates_modes)),
                  inittime != "HIST"),
          "FATES with CLM4.5/CLM5 does not support transient (HIST) land use."),
@@ -562,6 +590,10 @@ def constraints(variables, catalog):
         (Implies(custom_grid, Implies(rof_grid == "r05mz", rof == "mizuroute")),
          "r05mz runoff grid can only be selected if MIZUROUTE is the runoff component."),
 
+        # TODO: include DROF's IAFAIS00, IAFAIS45 and IAFAIS55, whose streams use the rx1 mesh
+        # (cdeps/drof/cime_config/stream_definition_drof.xml), i.e., ("NYF",) + drof_iaf_modes.
+        # The legacy rule names NYF and IAF only, so the test that compares the rules needs a
+        # way to record a deliberate correction first.
         (Implies(custom_grid, HasAny(rof_options, ["NYF", "IAF"]) == (rof_grid == "rx1")),
          "When Core2 forcing is selected for the ocean component, the runoff grid must be set "
          "to rx1."),

@@ -61,6 +61,8 @@ class CIME_interface:
         self.comp_phys_desc = dict()  # component physics descriptions
         self.comp_options = dict()  # component options(4xCO2, 1PCT, etc.)
         self.comp_options_desc = dict()  # component options descriptions
+        self.modifier_modes = dict() # determines number of modifiers a model can take
+        self._components = dict()
         self.resolutions = []  # model grids (alias, compset, not_compset)
         self.compsets = dict()  # default compsets where keys are aliases
         self._files = None
@@ -178,6 +180,9 @@ class CIME_interface:
             return
         compobj = Component(comp_config_file, comp_class)
         rootnode = compobj.get_child("description")
+        # CIME's default is "*", any number of options (CIME/XML/component.py)
+        self.modifier_modes[model] = compobj.get(rootnode, "modifier_mode") or "*"
+        self._components[model] = compobj
         desc_nodes = compobj.get_children("desc", root=rootnode)
 
         comp_physics = []  # e.g., CAM60, CICE6, etc.
@@ -244,6 +249,27 @@ class CIME_interface:
                 logger.debug("No options defined for physics %s...", phys)
                 self.comp_options[phys] = []
                 self.comp_options_desc[phys] = []
+
+    def description_problem(self, model, lname):
+        """Return why create_newcase would refuse a compset long name for a model's part of
+        it, or None if it accepts it. This is CIME's own check (Component.get_description).
+
+        Parameters
+        ----------
+        model : str
+            The model, e.g., "dlnd".
+        lname : str
+            The compset long name.
+        """
+        from CIME.utils import CIMEError
+
+        if model not in self._components:
+            return f"No config_component.xml was read for {model}."
+        try:
+            description = self._components[model].get_description(lname)
+        except CIMEError as error:
+            return str(error)
+        return None if description else f"No description of {model} matches {lname}."
 
     def long_comp_desc(self, comp_str):
         """Returns a long description of a component string, e.g., "CAM%SCAM" -> "CAM: Specialized SCAM: Super-parameterized".
