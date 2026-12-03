@@ -1,0 +1,145 @@
+/* vcg_explorer.css — styles for the interactive case explorer widget */
+
+#vcg-explorer {
+  font-family: inherit;
+  margin: 1.5rem 0;
+}
+
+.vcg-status {
+  padding: 1rem 1.25rem;
+  border-radius: 4px;
+  white-space: pre-wrap;
+  font-family: monospace;
+  font-size: 0.9em;
+}
+
+.vcg-info {
+  background: #e8f4fd;
+  border-left: 4px solid #2980b9;
+}
+
+.vcg-error {
+  background: #fdf2f2;
+  border-left: 4px solid #c0392b;
+  color: #7b241c;
+}
+
+.vcg-warn {
+  color: #c0392b;
+  font-size: 0.9em;
+  margin: 0.25rem 0;
+}
+
+/* Breadcrumb chips for completed stages */
+.vcg-breadcrumb {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-bottom: 1rem;
+}
+
+.vcg-chip {
+  display: inline-block;
+  padding: 0.2rem 0.65rem;
+  background: #e8f0fe;
+  border: 1px solid #aac4f7;
+  border-radius: 999px;
+  font-size: 0.82em;
+  cursor: pointer;
+  color: #1a4fa0;
+  transition: background 0.15s;
+}
+
+.vcg-chip:hover {
+  background: #c8dafb;
+}
+
+/* Active stage form */
+.vcg-stage {
+  border: 1px solid #dde;
+  border-radius: 6px;
+  padding: 1.25rem 1.5rem;
+  background: #fafbff;
+}
+
+.vcg-stage-name {
+  margin: 0 0 1rem 0;
+  font-size: 1.05em;
+  color: #2c3e50;
+}
+
+.vcg-var-group {
+  margin-bottom: 0.9rem;
+}
+
+.vcg-label {
+  display: block;
+  font-size: 0.88em;
+  font-weight: 600;
+  color: #34495e;
+  margin-bottom: 0.3rem;
+}
+
+.vcg-select {
+  width: 100%;
+  max-width: 480px;
+  padding: 0.4rem 0.6rem;
+  border: 1px solid #bbc;
+  border-radius: 4px;
+  background: white;
+  font-size: 0.95em;
+  color: #2c3e50;
+  cursor: pointer;
+}
+
+.vcg-select:focus {
+  outline: 2px solid #3498db;
+  outline-offset: 1px;
+}
+
+option.vcg-undecided {
+  color: #888;
+  font-style: italic;
+}
+
+/* Complete panel */
+.vcg-complete {
+  border: 1px solid #c3e6cb;
+  border-radius: 6px;
+  padding: 1.25rem 1.5rem;
+  background: #f0fff4;
+}
+
+.vcg-lname-label {
+  font-size: 0.9em;
+  color: #555;
+  margin-bottom: 0.3rem;
+}
+
+.vcg-lname-block {
+  background: #1e1e2e;
+  border-radius: 4px;
+  padding: 0.8rem 1rem;
+  overflow-x: auto;
+  margin: 0 0 1rem 0;
+}
+
+.vcg-lname {
+  color: #cdd6f4;
+  font-size: 0.88em;
+  word-break: break-all;
+}
+
+.vcg-btn {
+  padding: 0.4rem 1rem;
+  background: #2980b9;
+  color: white;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 0.9em;
+}
+
+.vcg-btn:hover {
+  background: #1a6fa8;
+}
