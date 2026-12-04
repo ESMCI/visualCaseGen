@@ -120,8 +120,12 @@ def _build_response(
     )
 
 
+# async def on purpose: FastAPI runs a plain def in a threadpool, and the shared
+# engine's Z3 context is not thread-safe (requests on other threads segfault in
+# Z3_solver_check_assumptions). Here every request runs on the event-loop thread,
+# the one lifespan built the engine on, one at a time.
 @app.post("/vcg/step", response_model=StepResponse)
-def step(req: StepRequest) -> StepResponse:
+async def step(req: StepRequest) -> StepResponse:
     session = Session(_spec, _engine)
     for a in req.assignments:
         result = session.assign(a.var, a.value)
