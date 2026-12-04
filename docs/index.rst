@@ -65,3 +65,9 @@ Video Demo
 
    ridge
    fillindian
+
+.. toctree::
+   :maxdepth: 1
+   :caption: Tools:
+
+   explore

@@ -30,6 +30,13 @@ dependencies = [
   "hypothesis>=6.125.1,<6.152.0"
 ]
 
+[project.optional-dependencies]
+server = ["fastapi>=0.115", "uvicorn[standard]>=0.30"]
+docs = ["myst-parser>=3.0", "sphinx-design>=0.6", "sphinx-copybutton>=0.5", "playwright>=1.45"]
+
+[project.scripts]
+vcg = "visualCaseGen.cli:main"
+
 [build-system]
 requires = ["setuptools>=42", "wheel"]
 build-backend = "setuptools.build_meta"
