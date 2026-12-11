@@ -10,6 +10,5 @@ dependencies:
   - xesmf>=0.8.10,<0.10.0
   - pip
   - pip:
-    - -e ./external/mom6_forge/
     - -e ./external/ipyfilechooser/
     - -e ./ # visualCaseGen

@@ -59,6 +59,23 @@ the following command:
 
     conda activate visualCaseGen
 
+The environment installs `mom6_forge <https://ncar.github.io/mom6_forge/>`_, which visualCaseGen
+uses to create custom ocean grids and bathymetry, from PyPI.
+
+Developing mom6_forge alongside visualCaseGen
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+To work on mom6_forge and try your changes in visualCaseGen, replace the PyPI copy with an
+editable install of your own clone, in the activated environment:
+
+.. code-block:: bash
+
+    git clone https://github.com/NCAR/mom6_forge.git
+    pip install -e ./mom6_forge
+
+Changes in your clone then take effect the next time visualCaseGen imports mom6_forge. To go back
+to the released version, run ``pip uninstall mom6_forge`` and then ``pip install "mom6_forge>=0.4.1,<0.5.0"``.
+
 Verify Installation
 ------------------------------------------
 

@@ -225,7 +225,7 @@ class MOM6ForgeLauncher(VBox):
         custom_ocn_grid_path = MOM6ForgeLauncher.get_custom_ocn_grid_path()
         os.makedirs(custom_ocn_grid_path, exist_ok=True)
 
-        # The CICE grid file goes in its own directory, and Topo.write_cice_grid
+        # The CICE grid file goes in its own directory, and Topo.write_cice_grid_file
         # doesn't create parent directories, so create it up front here.
         if "CICE" in cvars["COMP_ICE_PHYS"].value:
             os.makedirs(MOM6ForgeLauncher.get_custom_ice_grid_path(), exist_ok=True)
@@ -331,22 +331,22 @@ class MOM6ForgeLauncher(VBox):
         save_files_cmd = (
             "# Do NOT modify this cell!\n\n"
             "# MOM6 supergrid file.\n"
-            f'grid.write_supergrid(f"{MOM6ForgeLauncher.supergrid_file_path()}")\n\n'
+            f'grid.write_supergrid_file(f"{MOM6ForgeLauncher.supergrid_file_path()}")\n\n'
             "# Save MOM6 topography file:\n"
-            f'topo.write_topo(f"{MOM6ForgeLauncher.topo_file_path()}")\n\n'
+            f'topo.write_topo_file(f"{MOM6ForgeLauncher.topo_file_path()}")\n\n'
             "# Save MOM6 vertical grid file:\n"
-            f'vgrid.write(f"{MOM6ForgeLauncher.vgrid_file_path()}")\n\n'
+            f'vgrid.write_vgrid_file(f"{MOM6ForgeLauncher.vgrid_file_path()}")\n\n'
         )
 
         if "CICE" in cvars["COMP_ICE_PHYS"].value:
             save_files_cmd += (
                 "# CICE grid file:\n"
-                f'topo.write_cice_grid(f"{MOM6ForgeLauncher.cice_grid_file_path()}")\n\n'
+                f'topo.write_cice_grid_file(f"{MOM6ForgeLauncher.cice_grid_file_path()}")\n\n'
             )
 
         save_files_cmd += (
             "# Save ESMF mesh file:\n"
-            f'topo.write_esmf_mesh(f"{MOM6ForgeLauncher.esmf_mesh_file_path()}")'
+            f'topo.write_esmf_mesh_file(f"{MOM6ForgeLauncher.esmf_mesh_file_path()}")'
         )
 
         nb["cells"].extend(

@@ -92,7 +92,7 @@ class WW3InputGenerator(VBox):
                         self.disabled = False
                         return
                     min_depth = float(ds_topo.attrs["min_depth"])
-                grid = Grid.from_supergrid(supergrid_file.as_posix())
+                grid = Grid.from_supergrid_file(supergrid_file.as_posix())
                 topo = Topo.from_topo_file(grid, topo_file.as_posix(), min_depth=min_depth)
                 wave_dir.mkdir(parents=True, exist_ok=True)
                 topo.write_ww3_input(wave_dir.as_posix(), grid_alias=grid_alias)

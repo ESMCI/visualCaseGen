@@ -1,6 +1,3 @@
-[submodule "external/mom6_forge"]
-	path = external/mom6_forge
-	url = https://github.com/NCAR/mom6_forge.git
 [submodule "external/ipyfilechooser"]
 	path = external/ipyfilechooser
 	url = https://github.com/alperaltuntas/ipyfilechooser.git
