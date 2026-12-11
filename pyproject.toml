@@ -27,7 +27,8 @@ dependencies = [
   "xarray>=2023.12,<2026.3.0",
   "black>=24.1,<26.4.0",
   "pytest>=8.0,<9.1.0",
-  "hypothesis>=6.125.1,<6.152.0"
+  "hypothesis>=6.125.1,<6.152.0",
+  "mom6_forge>=0.4.1,<0.5.0"
 ]
 
 [build-system]

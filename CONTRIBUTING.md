@@ -10,6 +10,8 @@ Fork the repository and clone your fork.
 
 Follow the instructions in the visualCaseGen documentation to set up your local visualCaseGen environment: https://esmci.github.io/visualCaseGen/
 
+visualCaseGen installs mom6_forge from PyPI. To change both at once, install your mom6_forge clone in editable mode as described in the installation guide's "Developing mom6_forge alongside visualCaseGen" section.
+
 Create a new branch for your feature or bugfix.
 
 ## What You Can Contribute
